@@ -1,0 +1,250 @@
+{
+  "format": "questgenerator.quests",
+  "format_version": "0.1",
+  "kind": "quest",
+  "id": "treasure-hunt",
+  "type": "side",
+  "title": "halsmapper.hunt.quest.title",
+  "summary": "halsmapper.hunt.quest.summary",
+  "zone": 1,
+  "band": "errand",
+  "scope": {
+    "progress": "personal"
+  },
+  "availability": {
+    "start": "offer",
+    "repeat": "always"
+  },
+  "engines": [
+    "rewards"
+  ],
+  "modes": {
+    "list": [
+      {
+        "id": "easy",
+        "title": "halsmapper.hunt.mode.easy"
+      },
+      {
+        "id": "medium",
+        "title": "halsmapper.hunt.mode.medium"
+      },
+      {
+        "id": "hard",
+        "title": "halsmapper.hunt.mode.hard",
+        "available": false,
+        "note": "halsmapper.mode.future"
+      }
+    ],
+    "default": "easy",
+    "chosen_by": "player"
+  },
+  "things": {
+    "chest": {
+      "kind": "block"
+    }
+  },
+  "aliases": {
+    "start": {
+      "kind": "location",
+      "anchor": "player",
+      "movable": false
+    },
+    "site": {
+      "kind": "location",
+      "anchor": "site",
+      "near": "start",
+      "movable": false,
+      "site": {
+        "kind": [
+          "chamber",
+          "deadEnd"
+        ],
+        "radius": 96,
+        "minDistance": 48,
+        "depth": {
+          "min": 6,
+          "max": 60
+        },
+        "fromEntrance": {
+          "min": 1
+        },
+        "dry": true,
+        "reachable": true,
+        "away_from_spawn": 48,
+        "by_mode": {
+          "medium": {
+            "minDistance": 80,
+            "radius": 128
+          }
+        },
+        "orSurface": true
+      }
+    },
+    "path": {
+      "kind": "route",
+      "fill": "halsmapper",
+      "from": "start",
+      "to": "site",
+      "query": {
+        "outward": "prefer",
+        "checkpoints": 4,
+        "maxLength": 300,
+        "end": "placement",
+        "by_mode": {
+          "medium": {
+            "outward": false,
+            "maxLength": 400
+          }
+        }
+      },
+      "min": 1,
+      "max": 8
+    },
+    "chest_at": {
+      "kind": "location",
+      "anchor": "alias",
+      "of": "path.last",
+      "movable": false
+    }
+  },
+  "steps": [
+    {
+      "id": "follow",
+      "journal": "halsmapper.hunt.quest.follow",
+      "requires": {
+        "type": "all",
+        "of": [
+          {
+            "type": "filled",
+            "alias": "path"
+          },
+          {
+            "type": "fact",
+            "fact": "mode",
+            "op": "eq",
+            "value": "easy"
+          }
+        ]
+      },
+      "objectives": [
+        {
+          "type": "reach",
+          "route": "path",
+          "within": 4,
+          "order": "in_order",
+          "show": "halsmapper.hunt.quest.follow.show",
+          "hint": "halsmapper.hunt.quest.follow.hint"
+        }
+      ],
+      "on_start": [
+        {
+          "do": "place_block",
+          "block": "chest",
+          "at": "path.last",
+          "fill": "treasure-easy",
+          "as": "chest_at"
+        },
+        {
+          "do": "highlight",
+          "alias": "path.next"
+        },
+        {
+          "do": "marker",
+          "alias": "path.next",
+          "style": "exact"
+        }
+      ]
+    },
+    {
+      "id": "open",
+      "journal": "halsmapper.hunt.quest.open",
+      "requires": {
+        "type": "step",
+        "step": "follow",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "use",
+          "block": "chest",
+          "at": "chest_at",
+          "within": 2,
+          "show": "halsmapper.hunt.quest.open.show",
+          "hint": "halsmapper.hunt.quest.open.hint"
+        }
+      ]
+    },
+    {
+      "id": "find",
+      "journal": "halsmapper.hunt.quest.find",
+      "requires": {
+        "type": "all",
+        "of": [
+          {
+            "type": "filled",
+            "alias": "path"
+          },
+          {
+            "type": "fact",
+            "fact": "mode",
+            "op": "eq",
+            "value": "medium"
+          }
+        ]
+      },
+      "objectives": [
+        {
+          "type": "use",
+          "block": "chest",
+          "at": "chest_at",
+          "within": 4,
+          "show": "halsmapper.hunt.quest.find.show",
+          "hint": "halsmapper.hunt.quest.find.hint"
+        }
+      ],
+      "on_start": [
+        {
+          "do": "place_block",
+          "block": "chest",
+          "at": "path.last",
+          "fill": "treasure-medium",
+          "as": "chest_at"
+        }
+      ]
+    },
+    {
+      "id": "done",
+      "terminal": "complete",
+      "requires": {
+        "type": "any",
+        "of": [
+          {
+            "type": "step",
+            "step": "open",
+            "is": "complete"
+          },
+          {
+            "type": "step",
+            "step": "find",
+            "is": "complete"
+          }
+        ]
+      },
+      "on_start": [
+        {
+          "do": "message",
+          "line": "halsmapper.hunt.quest.done"
+        }
+      ]
+    }
+  ],
+  "bindings": {
+    "hytale": {
+      "things": {
+        "chest": {
+          "block": "Furniture_Crude_Chest_Small"
+        }
+      }
+    }
+  }
+}

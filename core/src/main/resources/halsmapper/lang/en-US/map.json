@@ -1,0 +1,17 @@
+{
+  "map.sheet": "Sheet {n} of {total}",
+  "map.overworld": ": above ground",
+  "map.start": "Start here",
+  "map.entrance": "The way in; sheet {n} goes on below",
+  "map.link.down": "Down to sheet {n}",
+  "map.link.up": "Up to sheet {n}",
+  "map.link.from": "Coming from sheet {n}",
+  "map.treasure": "X marks the spot",
+  "cmd.help.map": " /hm map route [plain|worn|decoy] | map hunt <id> [plain|worn|decoy]",
+  "cmd.map.usage": "Usage: /hm map route [plain|worn|decoy] (your last /hm route) | /hm map hunt <id> [plain|worn|decoy]",
+  "cmd.map.noHunt": "No hunt {id} in this world.",
+  "cmd.map.noSurvey": "The survey is off in this world, so a hunt's map can't be drawn.",
+  "cmd.map.working": "Drawing the map...",
+  "cmd.map.failed": "The map couldn't be drawn here.",
+  "cmd.map.written": "{n} map sheet(s) written to {dir}"
+}

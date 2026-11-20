@@ -1,0 +1,336 @@
+package halsmapper.core.describe;
+
+import halsmapper.core.blocks.BlockClass;
+import halsmapper.core.blocks.BlockInfo;
+import halsmapper.core.blocks.BlockTable;
+import halsmapper.core.geom.Compass;
+import halsmapper.core.geom.Pos;
+import halsmapper.core.lang.Lang;
+import halsmapper.core.network.Edge;
+import halsmapper.core.network.EdgeKind;
+import halsmapper.core.network.Network;
+import halsmapper.core.network.Node;
+import halsmapper.core.network.NodeType;
+import halsmapper.core.path.GnaExport;
+import halsmapper.core.path.PathFinder;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Short descriptions of nodes and edges (design V1.1 §4): the shape, plus the top two other facts by salience.
+ * Words come from {@code lang/<lang>/site.json}; block names from the block table's display names, lower-cased
+ * mid-sentence. Deterministic: ties break by key.
+ *
+ * <p>Styles: {@code detailed} (shape and two facts) and {@code terse} (shape only). {@code riddle} is 1.2's;
+ * until then it answers like {@code detailed}.
+ */
+public final class SiteDescriber {
+    public static final String DETAILED = "detailed";
+    public static final String TERSE = "terse";
+    public static final String RIDDLE = "riddle";
+
+    /** Score added to landmarks so they always come first. */
+    static final double LANDMARK = 1e9;
+
+    private final Lang lang;
+    private final BlockTable blocks;
+    private final DescriberConfig cfg;
+
+    public SiteDescriber(Lang lang, BlockTable blocks) {
+        this(lang, blocks, DescriberConfig.defaults());
+    }
+
+    /** With sizes and scores from {@code describer.json} (V1.1 §4.1a). */
+    public SiteDescriber(Lang lang, BlockTable blocks, DescriberConfig cfg) {
+        this.lang = lang;
+        this.blocks = blocks;
+        this.cfg = cfg;
+    }
+
+    // ---------------------------------------------------------------------------------------------------
+    // Salience
+    // ---------------------------------------------------------------------------------------------------
+
+    /** Every candidate fact except the shape, best first. */
+    public List<Fact> facts(Node n, SiteContext ctx) {
+        List<Fact> out = new ArrayList<>();
+        long here = 0;
+        for (int v : n.exposed.values()) here += v;
+        long regionTotal = ctx.regionTotal();
+        for (Map.Entry<String, Integer> e : n.exposed.entrySet()) {
+            String key = e.getKey();
+            int count = e.getValue();
+            if (ctx.landmarks.contains(key)) {
+                out.add(new Fact(Fact.Kind.LANDMARK, key, count, LANDMARK + count, null));
+                continue;
+            }
+            if (count < cfg.distinctMinCells || here == 0 || regionTotal == 0) continue;
+            Integer rc = ctx.region.get(key);
+            double regionShare = Math.max(rc == null ? 0 : rc, 1) / (double) regionTotal;
+            double ratio = (count / (double) here) / regionShare;
+            if (ratio < cfg.distinctRatio) continue;
+            double score = ratio * multiplier(key);
+            out.add(new Fact(Fact.Kind.BLOCK, key, count, score, wall(n, key, ctx)));
+        }
+        for (Map.Entry<String, Integer> e : n.fluids.entrySet()) {
+            if (e.getValue() < cfg.poolMinCells) continue;
+            double score = cfg.poolScore * (isLava(e.getKey()) ? cfg.lavaMultiplier : 1);
+            out.add(new Fact(Fact.Kind.POOL, e.getKey(), e.getValue(), score, null));
+        }
+        for (Map.Entry<String, Integer> e : n.furnishings.entrySet()) {
+            String key = e.getKey();
+            if (ctx.landmarks.contains(key)) {
+                out.add(new Fact(Fact.Kind.LANDMARK, key, e.getValue(), LANDMARK + e.getValue(), null));
+                continue;
+            }
+            BlockInfo b = blocks.byKey(key);
+            if (b != null && (b.cls == BlockClass.AIR || b.cls == BlockClass.PLANT)) continue;
+            double score = cfg.furnishingBase + e.getValue() * multiplier(key);
+            out.add(new Fact(Fact.Kind.FURNISHING, key, e.getValue(), score, null));
+        }
+        if (ctx.includeSpawners) {
+            Map<String, Integer> sp = ctx.spawners.get(n.id);
+            if (sp != null) {
+                for (Map.Entry<String, Integer> e : sp.entrySet()) {
+                    out.add(new Fact(Fact.Kind.SPAWNER, e.getKey(), e.getValue(), cfg.spawnerScore, null));
+                }
+            }
+        }
+        Collections.sort(out);
+        return out;
+    }
+
+    private double multiplier(String key) {
+        BlockInfo b = blocks.byKey(key);
+        if (b == null) return 1;
+        return b.cls == BlockClass.ORE || b.cls == BlockClass.LIGHT || b.cls == BlockClass.CONTAINER ? cfg.classMultiplier : 1;
+    }
+
+    private static boolean isLava(String fluidKey) {
+        return fluidKey.toLowerCase(Locale.ROOT).contains("lava");
+    }
+
+    private static String wall(Node n, String key, SiteContext ctx) {
+        if (ctx.locator == null) return null;
+        Pos p = ctx.locator.where(n.id, key);
+        if (p == null) return null;
+        int dx = p.x - n.pos.x, dy = p.y - n.pos.y, dz = p.z - n.pos.z;
+        double flat = Math.sqrt((double) dx * dx + (double) dz * dz);
+        if (Math.abs(dy) > flat) return dy < 0 ? "floor" : "ceiling";
+        return Compass.POINTS[Compass.point(Compass.heading(dx, dz))];
+    }
+
+    // ---------------------------------------------------------------------------------------------------
+    // Nodes
+    // ---------------------------------------------------------------------------------------------------
+
+    public Description describe(Node n, SiteContext ctx, String style) {
+        List<Fact> chosen = new ArrayList<>();
+        chosen.add(new Fact(Fact.Kind.SHAPE, n.type.id(), 1, 0, null));
+        String np = nounPhrase(n, true);
+        if (TERSE.equals(style)) return new Description(sentence(np), chosen);
+        List<Fact> facts = facts(n, ctx);
+        List<Fact> top = facts.subList(0, Math.min(cfg.maxFacts, facts.size()));
+        chosen.addAll(top);
+        return new Description(sentence(np + with(top)), chosen);
+    }
+
+    /** "in the chamber with a pool of water": for the finders' Where column (V1.1 §5). */
+    public String where(Node n, SiteContext ctx) {
+        List<Fact> facts = facts(n, ctx);
+        return lang.get("site.where", "noun", nounPhrase(n, false), "with", with(facts.subList(0, Math.min(1, facts.size()))));
+    }
+
+    /** "a large, low chamber" (article) or "large, low chamber" (none). */
+    public String nounPhrase(Node n, boolean article) {
+        List<String> adj = new ArrayList<>();
+        String size = size(n);
+        if (size != null) adj.add(lang.get("site.size." + size));
+        String shape = shape(n);
+        if (shape != null) adj.add(lang.get("site.shape." + shape));
+        String body = adj.isEmpty() ? noun(n) : join(adj) + " " + noun(n);
+        return article ? article(body) : body;
+    }
+
+    private String noun(Node n) {
+        if (n.type == NodeType.JUNCTION) {
+            int exits = n.exits.size();
+            return lang.get(exits == 3 ? "site.noun.fork" : exits >= 4 ? "site.noun.crossing" : "site.noun.junction");
+        }
+        return lang.get("site.noun." + n.type.id());
+    }
+
+    /** small / large / huge, or null for an ordinary size. */
+    String size(Node n) {
+        if (n.type == NodeType.CHAMBER || n.type == NodeType.RAVINE) {
+            if (n.radius < cfg.chamberSmall) return "small";
+            if (n.radius < cfg.chamberLarge) return null;
+            if (n.radius < cfg.chamberHuge) return "large";
+            return "huge";
+        }
+        if (n.type == NodeType.ROOM) {
+            if (n.floorArea < cfg.roomSmall) return "small";
+            if (n.floorArea < cfg.roomLarge) return null;
+            if (n.floorArea < cfg.roomHuge) return "large";
+            return "huge";
+        }
+        return null;
+    }
+
+    /** long (halls), low, tall, or null. */
+    String shape(Node n) {
+        if (n.type != NodeType.CHAMBER && n.type != NodeType.ROOM && n.type != NodeType.RAVINE) return null;
+        if (n.hall) return "long";
+        int height = n.ceilingMax > 0 ? n.ceilingMax : n.bounds.sizeY();
+        int width = Math.max(n.bounds.sizeX(), n.bounds.sizeZ());
+        if (height <= 0 || width <= 0) return null;
+        if (height * cfg.lowRatio <= width) return "low";
+        if (height >= width && height >= cfg.tallMin) return "tall";
+        return null;
+    }
+
+    private String with(List<Fact> facts) {
+        if (facts.isEmpty()) return "";
+        String list = facts.size() == 1 ? phrase(facts.get(0))
+            : lang.get("site.and2", "a", phrase(facts.get(0)), "b", phrase(facts.get(1)));
+        return lang.get("site.with", "facts", list);
+    }
+
+    /** One fact as words. */
+    public String phrase(Fact f) {
+        switch (f.kind) {
+            case BLOCK:
+                if (f.wall == null) return lang.get("site.fact.block", "block", blockName(f.key));
+                if (f.wall.equals("floor")) return lang.get("site.fact.blockFloor", "block", blockName(f.key));
+                if (f.wall.equals("ceiling")) return lang.get("site.fact.blockCeiling", "block", blockName(f.key));
+                return lang.get("site.fact.blockWall", "block", blockName(f.key), "wall", lang.get("dir." + f.wall));
+            case POOL:
+                return lang.get("site.fact.pool", "fluid", fluidName(f.key));
+            case FURNISHING:
+                if (f.count == 1) return article(blockName(f.key));
+                return lang.get("site.fact.furnishingMany", "n", number(f.count), "block", blockName(f.key));
+            case LANDMARK:
+                return article(blockName(f.key));
+            case SPAWNER:
+                return lang.get("site.fact.spawner", "mob", humanize(f.key));
+            default:
+                return "";
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------
+    // Edges
+    // ---------------------------------------------------------------------------------------------------
+
+    public Description describe(Edge e, Network net, String style) {
+        return describe(e, net, null, style);
+    }
+
+    /**
+     * An edge, with its most distinctive wall block when the context has a region histogram: "lined with moss"
+     * (V1.1 §4.2), from the edge's boundary histogram. The same distinctiveness test as a node's block facts:
+     * share here / share in the region at least {@code distinctRatio}, and at least {@code distinctMinCells}.
+     */
+    public Description describe(Edge e, Network net, SiteContext ctx, String style) {
+        List<Fact> chosen = new ArrayList<>();
+        chosen.add(new Fact(Fact.Kind.SHAPE, e.kind.id(), 1, 0, null));
+        List<String> adj = new ArrayList<>();
+        if ((e.kind == EdgeKind.TUNNEL || e.kind == EdgeKind.CRAWL || e.kind == EdgeKind.CORRIDOR) && e.widthMean > 0 && e.widthMean < 2) {
+            adj.add(lang.get("site.shape.narrow"));
+        }
+        String noun = lang.get("site.edge." + e.kind.id());
+        String np = article(adj.isEmpty() ? noun : join(adj) + " " + noun);
+        if (TERSE.equals(style) || e.kind == EdgeKind.DOOR || e.kind == EdgeKind.OPENING) {
+            return new Description(sentence(np), chosen);
+        }
+        String lined = "";
+        String linedKey = linedKey(e, ctx);
+        if (linedKey != null) {
+            lined = ", " + lang.get("site.edge.lined", "block", blockName(linedKey));
+            chosen.add(new Fact(Fact.Kind.BLOCK, linedKey, e.boundary.get(linedKey), 0, null));
+        }
+        List<Pos> pts = PathFinder.leg(net, e, true);
+        Pos a = pts.get(0), b = pts.get(pts.size() - 1);
+        int dy = b.y - a.y;
+        boolean winding = GnaExport.turning(pts) > Math.PI / 2;
+        String vertical = dy <= -3 ? "Down" : dy >= 3 ? "Up" : "Level";
+        String motion = lang.get("site.edge.motion." + (winding ? "winding" : "leading") + vertical);
+        if (a.x == b.x && a.z == b.z) return new Description(sentence(np + ", " + motion + lined), chosen);
+        String dir = lang.get("dir." + Compass.POINTS[Compass.point(Compass.heading(b.x - a.x, b.z - a.z))]);
+        return new Description(sentence(np + ", " + lang.get("site.edge.toward", "motion", motion, "dir", dir) + lined), chosen);
+    }
+
+    /** The boundary key most over-represented against the region, or null (no region, or nothing distinctive). */
+    private String linedKey(Edge e, SiteContext ctx) {
+        if (ctx == null || e.boundary.isEmpty()) return null;
+        long regionTotal = ctx.regionTotal();
+        if (regionTotal <= 0) return null;
+        long here = 0;
+        for (int v : e.boundary.values()) here += v;
+        String best = null;
+        double bestRatio = 0;
+        for (java.util.Map.Entry<String, Integer> x : e.boundary.entrySet()) {
+            if (x.getValue() < cfg.distinctMinCells) continue;
+            Integer r = ctx.region.get(x.getKey());
+            double shareRegion = r == null || r == 0 ? 1.0 / regionTotal : (double) r / regionTotal;
+            double ratio = ((double) x.getValue() / here) / shareRegion;
+            if (ratio >= cfg.distinctRatio && ratio > bestRatio) {
+                best = x.getKey();
+                bestRatio = ratio;
+            }
+        }
+        return best;
+    }
+
+    // ---------------------------------------------------------------------------------------------------
+    // Words
+    // ---------------------------------------------------------------------------------------------------
+
+    /** The block's display name, lower-cased; a humanized key when the table doesn't know it. */
+    public String blockName(String key) {
+        BlockInfo b = blocks.byKey(key);
+        if (b == null || b.displayName == null || b.displayName.equals(b.key)) return humanize(key);
+        return b.displayName.toLowerCase(Locale.ROOT);
+    }
+
+    public String fluidName(String key) {
+        String k = "site.fluid." + key;
+        return lang.has(k) ? lang.get(k) : humanize(key);
+    }
+
+    /** "Ore_Copper_Stone" to "ore copper stone". */
+    public static String humanize(String key) {
+        int slash = key.lastIndexOf('/');
+        String k = slash >= 0 ? key.substring(slash + 1) : key;
+        return k.replace('_', ' ').toLowerCase(Locale.ROOT);
+    }
+
+    private String number(int n) {
+        String k = "site.num." + n;
+        return lang.has(k) ? lang.get(k) : String.valueOf(n);
+    }
+
+    private String article(String body) {
+        if (body.isEmpty()) return body;
+        char c = Character.toLowerCase(body.charAt(0));
+        boolean vowel = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
+        return lang.get(vowel ? "site.an" : "site.a", "x", body);
+    }
+
+    private String sentence(String s) {
+        return lang.get("site.sentence", "x", Lang.capitalize(s));
+    }
+
+    private static String join(List<String> adj) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < adj.size(); i++) {
+            if (i > 0) b.append(", ");
+            b.append(adj.get(i));
+        }
+        return b.toString();
+    }
+}

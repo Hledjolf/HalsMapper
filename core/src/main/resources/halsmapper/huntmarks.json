@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "marks": [
+    "Deco_Bone_Skulls",
+    "Furniture_Crude_Candle",
+    "Furniture_Flag_Small_Red",
+    "Rock_Marble"
+  ],
+  "quiet": [
+    "Rock_Sandstone_Red",
+    "Rock_Slate",
+    "Rock_Calcite",
+    "Soil_Clay",
+    "Rock_Basalt"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "Parent": "Template_Lore_Note_Pages_A",
+  "Quality": "Common",
+  "Interactions": {
+    "Secondary": {
+      "Interactions": [
+        { "Type": "OpenCustomUI", "Page": { "Id": "HalsMapper_Note" } }
+      ]
+    }
+  }
+}

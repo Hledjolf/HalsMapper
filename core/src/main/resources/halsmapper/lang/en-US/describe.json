@@ -1,0 +1,16 @@
+{
+  "describe.sentence": "a {lead}{with}.",
+  "describe.sentence.outdoors": "{lead}{with}.",
+  "describe.size.small": "small",
+  "describe.size.large": "large",
+  "describe.size.huge": "huge",
+  "describe.ceiling.low": "low",
+  "describe.ceiling.tall": "tall",
+  "describe.shape.tunnel": "tunnel",
+  "describe.shape.chamber": "chamber",
+  "describe.shape.outdoors": "open ground",
+  "describe.with": " with {facts}",
+  "describe.fact.block": "{block} in the walls",
+  "describe.fact.fluid": "a pool of {fluid}",
+  "describe.fact.clutter": "{block|plural}"
+}

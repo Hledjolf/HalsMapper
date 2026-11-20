@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "about": "The site describer's sizes and scores (design V1.1 section 4.1a). Whole numbers; unknown keys are refused.",
+  "chamberSmall": 3,
+  "chamberLarge": 6,
+  "chamberHuge": 10,
+  "roomSmall": 12,
+  "roomLarge": 40,
+  "roomHuge": 100,
+  "lowRatio": 3,
+  "tallMin": 6,
+  "distinctRatio": 3,
+  "distinctMinCells": 6,
+  "classMultiplier": 2,
+  "poolMinCells": 4,
+  "poolScore": 6,
+  "lavaMultiplier": 3,
+  "furnishingBase": 4,
+  "spawnerScore": 5,
+  "maxFacts": 2
+}

@@ -1,0 +1,20 @@
+{
+  "common.pace": "{n} pace",
+  "common.paces": "{n} paces",
+  "common.about": "about {x}",
+  "common.atLevel": "at your level",
+  "common.below": "{n} below you",
+  "common.above": "{n} above you",
+  "common.here": "right here",
+  "common.where": "{dist} {dir}, {level}",
+  "dir.north": "north",
+  "dir.northEast": "north-east",
+  "dir.east": "east",
+  "dir.southEast": "south-east",
+  "dir.south": "south",
+  "dir.southWest": "south-west",
+  "dir.west": "west",
+  "dir.northWest": "north-west",
+  "list.and": " and ",
+  "list.comma": ", "
+}

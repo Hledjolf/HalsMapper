@@ -1,0 +1,1304 @@
+package halsmapper.hytale;
+
+import halsmapper.core.survey.AreaJob;
+
+import com.hypixel.hytale.math.util.ChunkUtil;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
+import com.hypixel.hytale.server.core.universe.Universe;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.chunk.BlockOperations;
+import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
+import com.hypixel.hytale.component.Ref;
+import halsmapper.core.dnc.BaselineFallback;
+import halsmapper.core.dnc.ChangeReport;
+import halsmapper.core.dnc.Cluster;
+import halsmapper.core.dnc.DncJob;
+import halsmapper.core.dnc.DncSettings;
+import halsmapper.core.find.FinderJob;
+import halsmapper.core.find.FinderKind;
+import halsmapper.core.find.FinderQuery;
+import halsmapper.core.geom.Pos;
+import halsmapper.core.hunt.Hunt;
+import halsmapper.core.hunt.HuntCreateJob;
+import halsmapper.core.hunt.HuntMode;
+import halsmapper.core.prefab.Signature;
+import halsmapper.core.prefab.SignatureSet;
+import halsmapper.core.scan.Clock;
+import halsmapper.core.work.Stepper;
+import halsmapper.hytale.work.WorkRunner;
+import hledjolf.halsmapper.api.Capabilities;
+import hledjolf.halsmapper.api.Handle;
+import hledjolf.halsmapper.api.HalsMapperApi;
+import hledjolf.halsmapper.api.MarkerInfo;
+import hledjolf.halsmapper.api.MarkerRequest;
+import hledjolf.halsmapper.api.MarkerResult;
+import hledjolf.halsmapper.api.Places;
+import hledjolf.halsmapper.api.PollResult;
+import hledjolf.halsmapper.api.PollStatus;
+import hledjolf.halsmapper.api.PrefabQuery;
+import hledjolf.halsmapper.api.RouteResult;
+import hledjolf.halsmapper.api.PrefabResult;
+import hledjolf.halsmapper.api.SiteRef;
+import hledjolf.halsmapper.api.SiteResult;
+import hledjolf.halsmapper.api.Viewers;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * A headless check of the real game paths ({@code -Dhalsmapper.selfTest=1}): around the default world's origin it
+ * loads chunks, then calls the places API, the finders, Detect New Construction before and after a scripted edit,
+ * markers and a hunt, logging one {@code SELFTEST PASS|FAIL <check> <ms> ms: <result>} line each and a summary.
+ * Test tooling only: it edits the world it runs in, so it never runs unless asked.
+ */
+final class SelfTest {
+    static final String MOD = "Hledjolf:HalsMapperSelfTest";
+    private static final int LOAD_RADIUS = 4;
+    private static final long JOB_TIMEOUT_S = 240;
+
+    private final Mapper m;
+    private final Consumer<String> log;
+    private int passed;
+    private int total;
+    private World w;
+    private String world;
+    private Pos centre;
+    private SiteRef someSite;
+    /** A chamber from the self-test's own analysis (the places cache), for describeSite and describeRoute. */
+    private SiteRef networkSite;
+    private final List<String> results = new ArrayList<>();
+    /** Time jobs spent on the world thread, and on workers, across {@link #runJob} calls (reset per survey check). */
+    private final java.util.concurrent.atomic.AtomicLong gameMicros = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong computeMicros = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong computes = new java.util.concurrent.atomic.AtomicLong();
+
+    private final java.util.function.Function<String, HmMarkerProvider> providers;
+
+    SelfTest(Mapper m, Consumer<String> log, java.util.function.Function<String, HmMarkerProvider> providers) {
+        this.m = m;
+        this.log = log;
+        this.providers = providers;
+    }
+
+    void start() {
+        Thread t = new Thread(this::run, "HalsMapper-selftest");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private interface Check {
+        String run() throws Exception;
+    }
+
+    /** A check passes when it returns a result; it fails by throwing (the message is the result). */
+    private void check(String name, Check c) {
+        total++;
+        long t0 = System.nanoTime();
+        String result;
+        boolean ok;
+        try {
+            result = c.run();
+            ok = true;
+        } catch (Throwable e) {
+            result = e.getMessage() == null ? e.toString() : e.getMessage();
+            if (!(e instanceof AssertionError)) result += " (" + e.getClass().getSimpleName() + " at " + Mapper.where(e) + ")";
+            ok = false;
+        }
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        if (ok) passed++;
+        String line = "SELFTEST " + (ok ? "PASS" : "FAIL") + " " + name + " " + ms + " ms: " + result;
+        results.add(line);
+        log.accept(line);
+    }
+
+    private static void expect(boolean cond, String why) {
+        if (!cond) throw new AssertionError(why);
+    }
+
+    private <T> T onWorld(Supplier<T> s) throws Exception {
+        CompletableFuture<T> f = new CompletableFuture<>();
+        w.execute(() -> {
+            try {
+                f.complete(s.get());
+            } catch (Throwable e) {
+                f.completeExceptionally(e);
+            }
+        });
+        return f.get(60, TimeUnit.SECONDS);
+    }
+
+    /**
+     * V1.0 §4.3, "Threads": the game asks the provider for markers on its WorldMap thread, where the entity store
+     * throws (playtest 2026-11-11: the map thread died, the map stayed blank). Refreshes the snapshot on the world
+     * thread, then calls {@code update} from a plain thread with a stand-in player that has a marker, an unknown
+     * player and null; none may throw or touch the store. Then checks the world's map thread is still alive.
+     */
+    private String markersOffThread() throws Exception {
+        HmMarkerProvider prov = providers.apply(world);
+        expect(prov != null, "no marker provider for " + world);
+        onWorld(() -> {
+            prov.refresh(w);
+            return null;
+        });
+        com.hypixel.hytale.server.core.entity.entities.Player stand = new com.hypixel.hytale.server.core.entity.entities.Player();
+        prov.seed(stand, List.of(new HmMarkerProvider.Drawn("hm:selftest", "Coordinate.png", centre.x + 0.5, centre.y, centre.z + 0.5, "Self-test")));
+        List<Object> got = new ArrayList<>();
+        Throwable[] thrown = new Throwable[1];
+        com.hypixel.hytale.server.core.universe.world.worldmap.markers.MarkersCollector out =
+            new com.hypixel.hytale.server.core.universe.world.worldmap.markers.MarkersCollector() {
+                @Override public boolean isInViewDistance(double x, double z) { return true; }
+                @SuppressWarnings("deprecation") // abstract in 0.7.6, so it must be implemented
+                @Override public java.util.function.Predicate<com.hypixel.hytale.server.core.universe.PlayerRef> getPlayerMapFilter() { return r -> true; }
+                @Override public void add(com.hypixel.hytale.protocol.packets.worldmap.MapMarker mk) { got.add(mk); }
+                @Override public void addIgnoreViewDistance(com.hypixel.hytale.protocol.packets.worldmap.MapMarker mk) { got.add(mk); }
+            };
+        Thread t = new Thread(() -> {
+            try {
+                prov.update(w, stand, out);
+                prov.update(w, new com.hypixel.hytale.server.core.entity.entities.Player(), out);
+                prov.update(w, null, out);
+            } catch (Throwable e) {
+                thrown[0] = e;
+            }
+        }, "HalsMapper-selftest-map");
+        t.start();
+        t.join(10_000);
+        prov.seed(stand, null);
+        expect(thrown[0] == null, "update threw off the world thread: " + thrown[0]);
+        expect(!prov.hasWarned(), "update caught an error off the world thread (see the warning above)");
+        expect(got.size() == 1, "markers drawn " + got.size() + ", expected 1");
+        boolean mapAlive = false;
+        for (Thread th : Thread.getAllStackTraces().keySet()) {
+            if (th.getName().startsWith("WorldMap - ") && th.isAlive()) mapAlive = true;
+        }
+        expect(mapAlive, "no live WorldMap thread");
+        return got.size() + " marker(s) drawn from a plain thread; snapshot holds " + prov.snapshotSize()
+            + " player(s); WorldMap thread alive";
+    }
+
+    /**
+     * Test runs only ({@code -Dhalsmapper.dumpNodes=<id>;<id>}): stitches the survey around each node as a hunt does
+     * and logs the node, its exits, the nodes at their far ends and every node within 24 blocks (HM-D025: why was a
+     * site a dead end). Lines start "NODEDUMP"; also written to the world's folder as node-dump.txt.
+     */
+    private void dumpNodes(String ids) throws Exception {
+        StringBuilder all = new StringBuilder();
+        java.util.function.Consumer<String> out = line -> {
+            log.accept("NODEDUMP " + line);
+            all.append(line).append(System.lineSeparator());
+        };
+        for (String id : ids.split(";")) {
+            id = id.trim();
+            if (id.isEmpty()) continue;
+            String[] parts = id.split(":");
+            String[] xyz = parts[parts.length - 1].split(",");
+            int x = Integer.parseInt(xyz[0]), z = Integer.parseInt(xyz[2]);
+            AreaJob job;
+            synchronized (m.lock) {
+                job = AreaJob.around(m.surveys.forWorld(world), x, z, 48, m.surveys.noWorkers());
+            }
+            Stepper.Status st = runJob("dump " + id, job);
+            out.accept("== " + id + " (area job " + st + ", " + job.coldChunks() + " cold chunks)");
+            halsmapper.core.network.Network net;
+            synchronized (m.lock) {
+                net = job.network();
+            }
+            halsmapper.core.network.Node n = net == null ? null : net.node(id);
+            if (n == null) {
+                out.accept("  not in the stitched network; nodes within 24 blocks of " + x + "," + z + ":");
+                Pos at = new Pos(x, Integer.parseInt(xyz[1]), z);
+                if (net != null) for (halsmapper.core.network.Node o : net.nodes()) {
+                    if (o.pos.distance(at) <= 24) out.accept("    " + nodeLine(o, at));
+                }
+                continue;
+            }
+            out.accept("  node " + nodeLine(n, n.pos));
+            out.accept("  floor " + n.floor + " floorArea " + n.floorArea + " ceiling " + n.ceilingMin + ".." + n.ceilingMax
+                + " axes " + java.util.Arrays.toString(n.axes) + " bounds " + n.bounds.minX + "," + n.bounds.minY + "," + n.bounds.minZ
+                + " .. " + n.bounds.maxX + "," + n.bounds.maxY + "," + n.bounds.maxZ + " depth " + n.depth + " provisional " + n.provisional
+                + " env " + n.environment);
+            out.accept("  exposed " + top(n.exposed, 6) + " fluids " + n.fluids);
+            for (halsmapper.core.network.Edge e : net.edgesAt(n.id)) {
+                String other = e.from.equals(n.id) ? e.to : e.from;
+                halsmapper.core.network.Node o = net.node(other);
+                out.accept("  exit " + e.id + ": " + e.kind + " length " + e.length + " climb " + e.climb + " drop " + e.drop
+                    + " steepest " + e.steepestStep + " falls fwd " + e.dropBy + " at " + e.dropAt + " back " + e.backDropBy + " at " + e.backDropAt
+                    + (e.wet ? " wet" : "") + (e.ravine ? " ravine" : "") + (e.provisional ? " provisional" : "") + " portal " + e.portal
+                    + " polyline " + e.polyline.size() + " pts " + (e.polyline.isEmpty() ? "" : e.polyline.get(0) + " .. "
+                    + e.polyline.get(e.polyline.size() - 1)) + " boundary " + top(e.boundary, 4));
+                out.accept("    to " + (o == null ? other + " (missing)" : nodeLine(o, n.pos)));
+            }
+            out.accept("  within 24 blocks:");
+            for (halsmapper.core.network.Node o : net.nodes()) {
+                if (o != n && o.pos.distance(n.pos) <= 24) {
+                    out.accept("    " + nodeLine(o, n.pos) + " exits " + o.exits.size());
+                }
+            }
+        }
+        m.files.writeText(world, "node-dump.txt", all.toString());
+        log.accept("NODEDUMP done");
+    }
+
+    /**
+     * Test runs only ({@code -Dhalsmapper.huntCheck=<x>,<y>,<z>}): an Easy hunt from a point, through the engine's own
+     * start, then what a playtester would meet: checkpoint spacing along the trail, the trail's largest gap, and where
+     * the chest went against the site's bounds (playtest 2026-11-15). Lines start "HUNTCHECK".
+     */
+    private void huntCheck(String arg) throws Exception {
+        String[] a = arg.split(",");
+        Pos start = new Pos(Integer.parseInt(a[0].trim()), Integer.parseInt(a[1].trim()), Integer.parseInt(a[2].trim()));
+        // The chest placer reads the live world, as it does around a player: load and pin the hunt's area first
+        // (headless, with nobody there, those chunks aren't loaded and every cell reads as unknown).
+        ChunkStore cs = w.getChunkStore();
+        int ccx = Math.floorDiv(start.x, 32), ccz = Math.floorDiv(start.z, 32);
+        List<CompletableFuture<Ref<ChunkStore>>> loads = new ArrayList<>();
+        for (int cx = ccx - 4; cx <= ccx + 4; cx++) {
+            for (int cz = ccz - 4; cz <= ccz + 4; cz++) {
+                final int fx = cx, fz = cz;
+                loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+            }
+        }
+        for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
+        int kept = onWorld(() -> keepLoaded(cs, true));
+        log.accept("HUNTCHECK loaded " + loads.size() + " chunks around the start (" + kept + " pinned)");
+        Hunts.Spec sp = new Hunts.Spec();
+        sp.hunter = UUID.nameUUIDFromBytes("huntcheck".getBytes());
+        sp.start = start;
+        sp.mode = HuntMode.EASY;
+        CompletableFuture<Hunts.Outcome> f = new CompletableFuture<>();
+        String refused = onWorld(() -> m.hunts.start(w, sp, f::complete));
+        if (refused != null) {
+            log.accept("HUNTCHECK refused " + refused);
+            return;
+        }
+        Hunts.Outcome o = f.get(600, TimeUnit.SECONDS);
+        if (!o.ok()) {
+            log.accept("HUNTCHECK failed " + o.failure);
+            return;
+        }
+        Hunt h = o.hunt;
+        log.accept("HUNTCHECK site " + h.siteId + " at " + h.sitePos + ", " + h.sitePos.distance(start) + " blocks out; "
+            + h.checkpoints.size() + " checkpoints; trail " + h.trail.size() + " lights");
+        // Checkpoints as distances along the trail.
+        int maxLight = 0;
+        for (int i = 1; i < h.trail.size(); i++) maxLight = Math.max(maxLight, h.trail.get(i).pos.distance(h.trail.get(i - 1).pos));
+        StringBuilder cps = new StringBuilder();
+        Pos prev = h.entrancePos;
+        int maxCp = 0;
+        for (Hunt.Checkpoint c : h.checkpoints) {
+            int along = alongTrail(h, prev, c.pos);
+            maxCp = Math.max(maxCp, along);
+            cps.append(c.nodeId.substring(c.nodeId.indexOf(':', c.nodeId.indexOf(':', c.nodeId.indexOf(':') + 1) + 1) + 1)).append(" (+").append(along).append(") ");
+            prev = c.pos;
+        }
+        halsmapper.core.hunt.BlockChange chest = h.change("chest");
+        int last = alongTrail(h, prev, chest.pos);
+        log.accept("HUNTCHECK checkpoints, paces along the trail since the last: " + cps + "| to the chest +" + last);
+        log.accept("HUNTCHECK largest checkpoint gap " + Math.max(maxCp, last) + " paces; largest gap between lights " + maxLight + " blocks");
+        log.accept("HUNTCHECK chest at " + chest.pos + "; site standing spot " + h.sitePos + " (dy " + (chest.pos.y - h.sitePos.y) + ")");
+        log.accept("HUNTCHECK note: " + String.join(" | ", h.note.steps));
+        // What a walker meets at each light (playtest 2026-11-16: stalactites to break, an unannounced drop): the
+        // floor under it, anything in the two cells a player walks through, and big floor steps between lights.
+        StringBuilder walk = new StringBuilder();
+        Integer lastFloor = null;
+        int blocked = 0, drops = 0;
+        for (int i = 0; i < h.trail.size(); i++) {
+            Pos t = h.trail.get(i).pos;
+            String[] info = onWorld(() -> {
+                halsmapper.core.world.WorldView v;
+                synchronized (m.lock) {
+                    v = new halsmapper.core.world.WorldView(m.world(world).chunks);
+                }
+                int fy = Integer.MIN_VALUE;
+                for (int d = 0; d <= 10; d++) {
+                    halsmapper.core.blocks.BlockInfo b = v.info(t.x, t.y - d, t.z);
+                    if (b != null && b.blocksMovement) {
+                        fy = t.y - d;
+                        break;
+                    }
+                }
+                StringBuilder in = new StringBuilder();
+                if (fy != Integer.MIN_VALUE) {
+                    for (int dy = 1; dy <= 3; dy++) {
+                        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                            halsmapper.core.blocks.BlockInfo b = v.info(t.x + dx, fy + dy, t.z + dz);
+                            if (b == null || b.isAir()) continue;
+                            String k = b.key;
+                            if (k.contains("Stalact") || k.contains("Stalag") || (dx == 0 && dz == 0 && dy <= 2 && b.blocksMovement)) {
+                                in.append(k).append('@').append(dx).append(',').append(dy).append(',').append(dz).append(' ');
+                            }
+                        }
+                    }
+                }
+                return new String[] {fy == Integer.MIN_VALUE ? "none" : String.valueOf(fy), in.toString().trim()};
+            });
+            Integer fy = info[0].equals("none") ? null : Integer.parseInt(info[0]);
+            boolean drop = lastFloor != null && fy != null && lastFloor - fy >= 3;
+            if (drop) drops++;
+            if (!info[1].isEmpty()) blocked++;
+            if (drop || !info[1].isEmpty() || fy == null) {
+                walk.append(System.lineSeparator()).append("   light ").append(i).append(" ").append(t).append(" (route node ").append(h.trail.get(i).routeIndex)
+                    .append("): floor ").append(info[0]).append(drop ? ", DROP of " + (lastFloor - fy) : "")
+                    .append(info[1].isEmpty() ? "" : ", in the way: " + info[1]);
+            }
+            if (fy != null) lastFloor = fy;
+        }
+        log.accept("HUNTCHECK walking the trail: " + blocked + " lights with something in the way, " + drops + " drops of 3 or more" + walk);
+        onWorld(() -> m.hunts.cancel(w, h.id));
+        log.accept("HUNTCHECK done");
+    }
+
+    /** Distance walked along the trail between the lights nearest two points (straight-line when no trail). */
+    private static int alongTrail(Hunt h, Pos a, Pos b) {
+        if (h.trail.isEmpty()) return a.distance(b);
+        int ia = nearestLight(h, a), ib = nearestLight(h, b);
+        int d = 0;
+        for (int i = Math.min(ia, ib) + 1; i <= Math.max(ia, ib); i++) d += h.trail.get(i).pos.distance(h.trail.get(i - 1).pos);
+        return d;
+    }
+
+    private static int nearestLight(Hunt h, Pos p) {
+        int best = 0;
+        long bd = Long.MAX_VALUE;
+        for (int i = 0; i < h.trail.size(); i++) {
+            long d = h.trail.get(i).pos.dist2(p);
+            if (d < bd) {
+                bd = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Test runs only ({@code -Dhalsmapper.huntTiming=<x>,<y>,<z>}): how long a hunt takes through the engine's own
+     * start (HM-D026's estimate for Medium beyond the 96-block cap). Medium at radius 96, then 192, each twice (new
+     * ground, then the same ground surveyed); each hunt is cleared after. Lines start "HUNTTIMING".
+     */
+    private void huntTiming(String arg) throws Exception {
+        String[] a = arg.split(",");
+        Pos start = new Pos(Integer.parseInt(a[0].trim()), Integer.parseInt(a[1].trim()), Integer.parseInt(a[2].trim()));
+        int k = 0;
+        for (int radius : new int[] {96, 192}) {
+            for (String pass : new String[] {"first", "again"}) {
+                Hunts.Spec sp = new Hunts.Spec();
+                sp.hunter = UUID.nameUUIDFromBytes(("timing" + k).getBytes());
+                sp.start = start;
+                sp.mode = HuntMode.MEDIUM;
+                sp.radius = radius;
+                sp.owner = "timing:" + (k++);
+                CompletableFuture<Hunts.Outcome> f = new CompletableFuture<>();
+                long t0 = System.nanoTime();
+                String refused = onWorld(() -> m.hunts.start(w, sp, f::complete));
+                if (refused != null) {
+                    log.accept("HUNTTIMING radius " + radius + " " + pass + ": refused " + refused);
+                    continue;
+                }
+                Hunts.Outcome o = f.get(600, TimeUnit.SECONDS);
+                long ms = (System.nanoTime() - t0) / 1_000_000;
+                Runtime rt = Runtime.getRuntime();
+                long heapMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
+                if (!o.ok()) {
+                    log.accept("HUNTTIMING radius " + radius + " " + pass + ": " + ms + " ms, failed " + o.failure + ", heap " + heapMb + " MB");
+                    continue;
+                }
+                Hunt h = o.hunt;
+                log.accept("HUNTTIMING radius " + radius + " " + pass + ": " + ms + " ms; site " + h.siteId + " " + h.sitePos.distance(start)
+                    + " blocks out, " + h.checkpoints.size() + " checkpoints, " + h.note.steps.size() + " note steps"
+                    + (h.notice == null ? "" : ", notice: " + h.notice) + "; heap " + heapMb + " MB");
+                onWorld(() -> m.hunts.clearFor(w, sp.owner));
+            }
+        }
+        log.accept("HUNTTIMING done");
+    }
+
+    /**
+     * Test runs only ({@code -Dhalsmapper.caveReport=<x>,<z>,<radius>}): V1.1 §10's "Real caves" report over the
+     * survey around a point. Lines start "CAVEREPORT"; also written as cave-report.txt.
+     */
+    private void caveReport(String arg) throws Exception {
+        String[] a = arg.split(",");
+        int x = Integer.parseInt(a[0].trim()), z = Integer.parseInt(a[1].trim()), r = Integer.parseInt(a[2].trim());
+        AreaJob job;
+        synchronized (m.lock) {
+            job = AreaJob.around(m.surveys.forWorld(world), x, z, r, m.surveys.noWorkers());
+        }
+        long t0 = System.nanoTime();
+        Stepper.Status st = runJob("cave report", job);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        halsmapper.core.network.Network net;
+        synchronized (m.lock) {
+            net = job.network();
+        }
+        StringBuilder all = new StringBuilder();
+        java.util.function.Consumer<String> out = line -> {
+            log.accept("CAVEREPORT " + line);
+            all.append(line).append(System.lineSeparator());
+        };
+        out.accept("area " + x + "," + z + " radius " + r + ": job " + st + " in " + ms + " ms, " + job.coldChunks() + " cold chunks; "
+            + net.nodeCount() + " nodes, " + net.edgeCount() + " edges");
+        java.util.TreeMap<String, Integer> nodes = new java.util.TreeMap<>(), edges = new java.util.TreeMap<>();
+        List<Integer> spans = new ArrayList<>();
+        int halls = 0, lonely = 0, huge = 0, provisional = 0, openBeside = 0, openStacked = 0;
+        List<String> lonelyIds = new ArrayList<>(), hugeIds = new ArrayList<>();
+        for (halsmapper.core.network.Node n : net.nodes()) {
+            nodes.merge(n.type.name(), 1, Integer::sum);
+            if (n.provisional) provisional++;
+            if (n.type != halsmapper.core.network.NodeType.CHAMBER) continue;
+            if (n.hall) halls++;
+            int span = Math.max(n.bounds.maxX - n.bounds.minX, Math.max(n.bounds.maxY - n.bounds.minY, n.bounds.maxZ - n.bounds.minZ)) + 1;
+            spans.add(span);
+            if (span > 64) {
+                huge++;
+                if (hugeIds.size() < 8) hugeIds.add(n.id + " span " + span);
+            }
+            if (net.edgesAt(n.id).isEmpty()) {
+                lonely++;
+                if (lonelyIds.size() < 8) lonelyIds.add(n.id + " r " + n.radius);
+            }
+        }
+        for (halsmapper.core.network.Edge e : net.edges()) {
+            edges.merge(e.kind.name(), 1, Integer::sum);
+            if (e.kind == halsmapper.core.network.EdgeKind.OPENING) openBeside++;
+            if (e.kind == halsmapper.core.network.EdgeKind.DROP && e.length == 0 && e.portal != null) openStacked++;
+        }
+        java.util.Collections.sort(spans);
+        out.accept("nodes by kind " + nodes + "; provisional " + provisional);
+        out.accept("edges by kind " + edges);
+        out.accept("chambers " + spans.size() + " (" + halls + " long); span in blocks: median "
+            + (spans.isEmpty() ? 0 : spans.get(spans.size() / 2)) + ", 90th "
+            + (spans.isEmpty() ? 0 : spans.get(spans.size() * 9 / 10)) + ", largest " + (spans.isEmpty() ? 0 : spans.get(spans.size() - 1)));
+        out.accept("openings: beside " + openBeside + ", stacked (new drop edges) " + openStacked);
+        out.accept("chambers spanning over 64 blocks (oversize stand-in): " + huge + " " + hugeIds);
+        out.accept("chambers with no edges: " + lonely + " " + lonelyIds);
+        m.files.writeText(world, "cave-report.txt", all.toString());
+        log.accept("CAVEREPORT done");
+    }
+
+    private static String nodeLine(halsmapper.core.network.Node o, Pos from) {
+        return o.id + " " + o.type + " at " + o.pos + " (" + Math.round(o.pos.distance(from)) + " away, dy " + (o.pos.y - from.y)
+            + ") r " + o.radius + (o.hall ? " hall" : "") + " floorArea " + o.floorArea;
+    }
+
+    private static String top(java.util.Map<String, Integer> m, int k) {
+        List<java.util.Map.Entry<String, Integer>> es = new ArrayList<>(m.entrySet());
+        es.sort((a, b) -> b.getValue() - a.getValue());
+        return es.subList(0, Math.min(k, es.size())).toString();
+    }
+
+    /** Collections so far, by every collector (any thread's pause stops the world thread too). */
+    private static long collections() {
+        long n = 0;
+        for (java.lang.management.GarbageCollectorMXBean b : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            n += Math.max(0, b.getCollectionCount());
+        }
+        return n;
+    }
+
+    /** Runs a core job through the work runner and waits for it; on a timeout, says how far it got. */
+    private Stepper.Status runJob(String name, Stepper job) throws Exception {
+        CompletableFuture<Stepper.Status> f = new CompletableFuture<>();
+        long[] seen = {0, -1, -1, 0, 0, 0};
+        Stepper watched = new Stepper() {
+            @Override
+            public Status step(halsmapper.core.work.Slice slice) {
+                seen[0]++;
+                long gc0 = collections();
+                long t0 = System.nanoTime();
+                Status st = job.step(new halsmapper.core.work.Slice() {
+                    @Override
+                    public boolean expired() {
+                        return slice.expired();
+                    }
+
+                    @Override
+                    public void progress(long done, long total) {
+                        seen[1] = done;
+                        seen[2] = total;
+                        slice.progress(done, total);
+                    }
+
+                    @Override
+                    public long microsLeft() {
+                        return slice.microsLeft();
+                    }
+
+                    @Override
+                    public boolean workersAvailable() {
+                        return slice.workersAvailable();
+                    }
+
+                    @Override
+                    public boolean workerRoom() {
+                        return slice.workerRoom();
+                    }
+
+                    @Override
+                    public Object result() {
+                        return slice.result();
+                    }
+                });
+                long us = (System.nanoTime() - t0) / 1000;
+                seen[3] = Math.max(seen[3], us);
+                if (collections() != gc0) {
+                    // The collector ran during the step: its pause is in the step's time, but not the job's doing.
+                    seen[4]++;
+                    seen[5] = Math.max(seen[5], us);
+                }
+                gameMicros.addAndGet(us);
+                return st;
+            }
+
+            @Override
+            public String failure() {
+                return job.failure();
+            }
+
+            /** Times each computation on its worker (the survey's analysis and stitching). */
+            @Override
+            public Supplier<Object> computation() {
+                Supplier<Object> work = job.computation();
+                if (work == null) return null;
+                return () -> {
+                    long t0 = System.nanoTime();
+                    try {
+                        return work.get();
+                    } finally {
+                        computeMicros.addAndGet((System.nanoTime() - t0) / 1000);
+                        computes.incrementAndGet();
+                    }
+                };
+            }
+        };
+        String refused = m.submit("selftest " + name, WorkRunner.Priority.INTERACTIVE, world, null, watched, f::complete);
+        if (refused != null) throw new AssertionError("refused: " + refused);
+        Stepper.Status st;
+        try {
+            st = f.get(JOB_TIMEOUT_S, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("not done after " + JOB_TIMEOUT_S + " s: " + seen[0] + " steps, progress " + seen[1] + "/" + seen[2]
+                + ", longest step " + seen[3] + " us; runner: " + m.runner().describe());
+        }
+        log.accept("SELFTEST   job " + name + ": " + seen[0] + " steps, longest " + seen[3] + " us"
+            + (seen[4] == 0 ? "" : "; " + seen[4] + " with a collection (longest " + seen[5] + " us)")
+            + (job instanceof halsmapper.core.dnc.DncJob ? "; parts: " + ((halsmapper.core.dnc.DncJob) job).timings() : "")
+            + (job instanceof halsmapper.core.survey.SurveyJob ? "; parts: " + ((halsmapper.core.survey.SurveyJob) job).timings() : "")
+            + (job instanceof halsmapper.core.survey.AreaJob ? "; parts: " + ((halsmapper.core.survey.AreaJob) job).timings() : "")
+            + (job instanceof HuntCreateJob ? "; parts: " + ((HuntCreateJob) job).timings() : ""));
+        if (st == null) throw new AssertionError("cancelled");
+        return st;
+    }
+
+    /**
+     * One area through the survey (V1.1 §2.9): cold chunks surveyed (copy on the world thread, analysis on a
+     * worker), then stitched. Reports wall time, world-thread time per chunk, worker time per chunk and the
+     * chunks an hour one worker would survey at that rate.
+     */
+    private String survey(int cx0, int cz0, int cx1, int cz1, boolean expectCached) throws Exception {
+        halsmapper.core.survey.Survey sv;
+        synchronized (m.lock) {
+            sv = m.surveys.forWorld(world);
+        }
+        expect(sv != null, "no survey (config survey=false?)");
+        halsmapper.core.survey.AreaJob a;
+        synchronized (m.lock) {
+            a = new halsmapper.core.survey.AreaJob(sv, cx0, cz0, cx1, cz1, m.surveys.noWorkers());
+        }
+        gameMicros.set(0);
+        computeMicros.set(0);
+        computes.set(0);
+        long t0 = System.nanoTime();
+        Stepper.Status st = runJob("survey " + cx0 + "," + cz0 + ".." + cx1 + "," + cz1, a);
+        long wall = (System.nanoTime() - t0) / 1_000_000;
+        expect(st == Stepper.Status.DONE, "status " + st + " " + a.failure());
+        if (expectCached) expect(a.fromCache(), "expected the cached graph");
+        int cold = a.coldChunks();
+        long game = gameMicros.get(), work = computeMicros.get();
+        long perChunkWork = cold == 0 ? 0 : work / Math.max(1, computes.get() - 1) / 1000; // last compute is the stitch
+        int nodes;
+        synchronized (m.lock) {
+            nodes = a.network().nodeCount();
+        }
+        return wall + " ms wall; " + cold + " chunks surveyed; world thread " + game / 1000 + " ms (" + (cold == 0 ? 0 : game / cold / 1000)
+            + " ms/chunk); workers " + work / 1000 + " ms over " + computes.get() + " computations (~" + perChunkWork
+            + " ms/chunk, ~" + (perChunkWork == 0 ? 0 : 3_600_000 / perChunkWork) + " chunks/hour on one worker); "
+            + nodes + " nodes; records " + sv.store.count();
+    }
+
+    /** An Easy hunt at the centre, on the survey's graph within 96 blocks (as {@code /hm hunt} makes one). */
+    private Hunt surveyedHunt(String tag) throws Exception {
+        halsmapper.core.survey.AreaJob area;
+        synchronized (m.lock) {
+            area = halsmapper.core.survey.AreaJob.around(m.surveys.forWorld(world), centre.x, centre.z, 96, m.surveys.noWorkers());
+        }
+        long t0 = System.nanoTime();
+        Stepper.Status sa = runJob("hunt area " + tag, area);
+        expect(sa == Stepper.Status.DONE, "area " + sa + " " + area.failure());
+        long areaMs = (System.nanoTime() - t0) / 1_000_000;
+        HuntCreateJob job;
+        synchronized (m.lock) {
+            WorldState ws = m.world(world);
+            HuntCreateJob.Request req = new HuntCreateJob.Request();
+            req.id = "selftest-" + tag + "-" + Long.toHexString(System.currentTimeMillis());
+            req.world = world;
+            req.player = UUID.nameUUIDFromBytes("selftest".getBytes()).toString();
+            req.start = centre;
+            req.mode = HuntMode.EASY;
+            req.nowMs = System.currentTimeMillis();
+            req.surface = ws.surface();
+            req.settings = m.hunts != null ? m.hunts.settings().copy() : new halsmapper.core.hunt.HuntSettings();
+            req.settings.radius = 96;
+            job = new HuntCreateJob(ws.chunks, area.network(), m.lang, req);
+        }
+        long t1 = System.nanoTime();
+        Stepper.Status st = runJob("hunt " + tag, job);
+        expect(st == Stepper.Status.DONE, "status " + st + " " + job.failure());
+        log.accept("SELFTEST   hunt " + tag + ": area " + areaMs + " ms (" + area.coldChunks() + " cold chunks, cached "
+            + area.fromCache() + "), hunt " + (System.nanoTime() - t1) / 1_000_000 + " ms");
+        return job.hunt();
+    }
+
+    /**
+     * Test runs only ({@code -Dhalsmapper.siteCheck=<x>,<y>,<z>[;...][|minDistance,radius]}): the Treasure Hunt quest's
+     * site query from each point, through the API as QuestGenerator asks it (HM-D045). Lines start "SITECHECK"; the
+     * reasons for an empty answer are in the "places:" log line.
+     */
+    private void siteCheck(String arg) throws Exception {
+        Places p = HalsMapperApi.places("Hledjolf:QuestGenerator").orElse(null);
+        if (p == null) {
+            log.accept("SITECHECK no places API");
+            return;
+        }
+        int minD = 48, radius = 96;
+        String[] parts = arg.split("[|]");
+        if (parts.length > 1) {
+            String[] b = parts[1].split(",");
+            minD = Integer.parseInt(b[0].trim());
+            radius = Integer.parseInt(b[1].trim());
+        }
+        for (String one : parts[0].split(";")) {
+            String[] a = one.split(",");
+            Pos at = new Pos(Integer.parseInt(a[0].trim()), Integer.parseInt(a[1].trim()), Integer.parseInt(a[2].trim()));
+            Map<String, Object> q = new LinkedHashMap<>();
+            q.put("kind", List.of("chamber", "deadEnd"));
+            q.put("radius", radius);
+            q.put("minDistance", minD);
+            q.put("depth", Map.of("min", 6, "max", 60));
+            q.put("fromEntrance", Map.of("min", 1));
+            q.put("dry", true);
+            q.put("reachable", true);
+            q.put("limit", 8);
+            q.put("orSurface", true);
+            // The chest's spot reads live blocks, as around a player: load and pin the area first (headless, nobody's
+            // there and every cell reads as unknown), as huntCheck does.
+            ChunkStore cs = w.getChunkStore();
+            int ccx = Math.floorDiv(at.x, 32), ccz = Math.floorDiv(at.z, 32);
+            List<CompletableFuture<Ref<ChunkStore>>> loads = new ArrayList<>();
+            for (int cx = ccx - 4; cx <= ccx + 4; cx++) {
+                for (int cz = ccz - 4; cz <= ccz + 4; cz++) {
+                    final int fx = cx, fz = cz;
+                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                }
+            }
+            for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
+            onWorld(() -> keepLoaded(cs, true));
+            long t0 = System.nanoTime();
+            PollResult r = await(p, p.findSites(apiPos(at), q));
+            StringBuilder b = new StringBuilder();
+            if (r.sites() != null) {
+                for (SiteResult s : r.sites()) {
+                    hledjolf.halsmapper.api.Pos sp = s.pos();
+                    b.append(s.kind()).append(" ").append(sp.x()).append(",").append(sp.y()).append(",").append(sp.z())
+                        .append(" walk ").append(s.distance()).append(" depth ").append(s.depth()).append("; ");
+                }
+            }
+            log.accept("SITECHECK from " + at + " (" + minD + "-" + radius + "): " + r.status() + " "
+                + (r.reason() == null ? "" : r.reason() + " ") + (System.nanoTime() - t0) / 1_000_000 + " ms " + b);
+            if (r.sites() == null || r.sites().isEmpty()) continue;
+            // Then the quest's path alias, as QuestGenerator build P asks it: Easy's query, the next site when a route is
+            // none, three sites in all (HM-D050).
+            boolean got = false;
+            for (int k = 0; k < Math.min(3, r.sites().size()) && !got; k++) {
+                got = routeLine(p, at, r.sites().get(k).site(), "site " + (k + 1));
+            }
+            if (!got) log.accept("SITECHECK no route to any of the first three sites");
+        }
+    }
+
+    /** The quest's Easy route query (treasure-hunt.json, 2026-11-18). */
+    private static Map<String, Object> easyRoute() {
+        Map<String, Object> rq = new LinkedHashMap<>();
+        rq.put("outward", "prefer");
+        rq.put("checkpoints", 4);
+        rq.put("maxLength", 300);
+        rq.put("end", "placement");
+        rq.put("mode", "easy");
+        return rq;
+    }
+
+    /** One route, logged: length, overland waypoints, checkpoints, retraces, the chest's spot. True when it's ok. */
+    private boolean routeLine(Places p, Pos at, SiteRef to, String label) throws Exception {
+        PollResult rr = await(p, p.findRoute(apiPos(at), to, easyRoute()));
+        StringBuilder b = new StringBuilder("SITECHECK route from " + at + " to " + to.pos() + " (" + label + "): " + rr.status());
+        if (rr.route() != null) {
+            RouteResult rt = rr.route();
+            int over = 0, maxGapSeen = 0;
+            hledjolf.halsmapper.api.Pos prev = apiPos(at);
+            for (hledjolf.halsmapper.api.RouteNode n : rt.nodes()) {
+                if (n.overland() && (n.site() == null || n.site().id() == null)) over++;
+                int dx = n.pos().x() - prev.x(), dy = n.pos().y() - prev.y(), dz = n.pos().z() - prev.z();
+                maxGapSeen = Math.max(maxGapSeen, (int) Math.round(Math.sqrt((double) dx * dx + dy * dy + dz * dz)));
+                prev = n.pos();
+            }
+            b.append(", ").append(rt.length()).append(" long, ").append(rt.nodes().size()).append(" checkpoints (")
+                .append(over).append(" overland waypoints), widest gap ").append(maxGapSeen).append(" straight, retraces ")
+                .append(rt.retraces()).append(", chest at ").append(rt.nodes().get(rt.nodes().size() - 1).pos());
+        }
+        log.accept(b.toString());
+        if (rr.route() != null && System.getProperty("halsmapper.routeNodes") != null) {
+            for (hledjolf.halsmapper.api.RouteNode n : rr.route().nodes()) {
+                log.accept("SITECHECK   " + n.kind() + " " + n.pos().x() + "," + n.pos().y() + "," + n.pos().z() + " overland " + n.overland()
+                    + " fromStart " + n.distanceFromStart() + (n.site() == null || n.site().id() == null ? "" : " " + n.site().id()));
+            }
+        }
+        return rr.status() == PollStatus.OK;
+    }
+
+    /**
+     * Test runs only ({@code -Dhalsmapper.routeCheck=<fx>,<fy>,<fz>><tx>,<ty>,<tz>[;...]}): the quest's Easy route from
+     * one point to a position (no site id), as a route alias asks it. Lines start "SITECHECK route".
+     */
+    private void routeCheck(String arg) throws Exception {
+        Places p = HalsMapperApi.places("Hledjolf:QuestGenerator").orElse(null);
+        if (p == null) {
+            log.accept("SITECHECK no places API");
+            return;
+        }
+        for (String one : arg.split(";")) {
+            String[] ends = one.split(">");
+            String[] a = ends[0].split(","), t = ends[1].split(",");
+            Pos at = new Pos(Integer.parseInt(a[0].trim()), Integer.parseInt(a[1].trim()), Integer.parseInt(a[2].trim()));
+            Pos to = new Pos(Integer.parseInt(t[0].trim()), Integer.parseInt(t[1].trim()), Integer.parseInt(t[2].trim()));
+            loadAround(at);
+            routeLine(p, at, SiteRef.at(apiPos(to)), "position");
+        }
+    }
+
+    /** Loads and pins 9x9 chunks around a point: the chest's spot reads live blocks, as around a player. */
+    private void loadAround(Pos at) throws Exception {
+        ChunkStore cs = w.getChunkStore();
+        int ccx = Math.floorDiv(at.x, 32), ccz = Math.floorDiv(at.z, 32);
+        List<CompletableFuture<Ref<ChunkStore>>> loads = new ArrayList<>();
+        for (int cx = ccx - 4; cx <= ccx + 4; cx++) {
+            for (int cz = ccz - 4; cz <= ccz + 4; cz++) {
+                final int fx = cx, fz = cz;
+                loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+            }
+        }
+        for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
+        onWorld(() -> keepLoaded(cs, true));
+    }
+
+    private PollResult await(Places p, Handle h) throws Exception {
+        long end = System.currentTimeMillis() + JOB_TIMEOUT_S * 1000;
+        while (System.currentTimeMillis() < end) {
+            PollResult r = p.poll(h);
+            if (r.status().done()) return r;
+            Thread.sleep(200);
+        }
+        throw new AssertionError("handle " + h.id() + " still pending");
+    }
+
+    private hledjolf.halsmapper.api.Pos apiPos(Pos p) {
+        return new hledjolf.halsmapper.api.Pos(world, p.x, p.y, p.z);
+    }
+
+    private Clock clock() {
+        return new Clock() {
+            @Override
+            public long nowMillis() {
+                return System.currentTimeMillis();
+            }
+
+            @Override
+            public long tick() {
+                return w.getTick();
+            }
+        };
+    }
+
+    /** Highest solid, non-plant, non-wood cell in a column (blocks the scripted edits sit on). */
+    private int ground(int x, int z) {
+        WorldState ws;
+        synchronized (m.lock) {
+            ws = m.world(world);
+        }
+        halsmapper.core.world.WorldView v = new halsmapper.core.world.WorldView(ws.chunks);
+        for (int y = v.maxY(); y >= v.minY(); y--) {
+            halsmapper.core.blocks.BlockInfo b = v.info(x, y, z);
+            if (b != null && halsmapper.core.world.Heightmap.isTerrain(b)) return y;
+        }
+        return 64;
+    }
+
+    private final List<Ref<ChunkStore>> pinned = new ArrayList<>();
+
+    /** Adds or removes a keep-loaded hold on every pinned chunk. On the world's thread. Returns how many. */
+    private int keepLoaded(ChunkStore cs, boolean keep) {
+        int n = 0;
+        for (Ref<ChunkStore> r : pinned) {
+            if (r == null || !r.isValid()) continue;
+            WorldChunk c = cs.getStore().getComponent(r, WorldChunk.getComponentType());
+            if (c == null) continue;
+            if (keep) c.addKeepLoaded(); else c.removeKeepLoaded();
+            n++;
+        }
+        return n;
+    }
+
+    private void run() {
+        try {
+            Universe u = Universe.get();
+            w = u == null ? null : u.getDefaultWorld();
+            if (w == null) {
+                log.accept("SELFTEST FAIL no default world");
+                return;
+            }
+            world = w.getName();
+            String hc = System.getProperty("halsmapper.huntCheck");
+            if (hc != null && !hc.isEmpty()) {
+                huntCheck(hc);
+                return;
+            }
+            String timing = System.getProperty("halsmapper.huntTiming");
+            if (timing != null && !timing.isEmpty()) {
+                huntTiming(timing);
+                return;
+            }
+            String report = System.getProperty("halsmapper.caveReport");
+            if (report != null && !report.isEmpty()) {
+                caveReport(report);
+                return;
+            }
+            log.accept("SELFTEST INFO quest generator loaded: " + halsmapper.hytale.command.HmCommand.questGeneratorLoaded()
+                + " (/hm hunt starts " + halsmapper.hytale.command.HmCommand.TREASURE_HUNT_QUEST + " when true)");
+            String rc = System.getProperty("halsmapper.routeCheck");
+            if (rc != null && !rc.isEmpty()) {
+                routeCheck(rc);
+                String scAlso = System.getProperty("halsmapper.siteCheck");
+                if (scAlso == null || scAlso.isEmpty()) return;
+            }
+            String sc = System.getProperty("halsmapper.siteCheck");
+            if (sc != null && !sc.isEmpty()) {
+                siteCheck(sc);
+                return;
+            }
+            String dump = System.getProperty("halsmapper.dumpNodes");
+            if (dump != null && !dump.isEmpty()) {
+                dumpNodes(dump);
+                return;
+            }
+            ChunkStore cs = w.getChunkStore();
+            long t0 = System.nanoTime();
+            List<CompletableFuture<Ref<ChunkStore>>> loads = new ArrayList<>();
+            for (int cx = -LOAD_RADIUS; cx <= LOAD_RADIUS; cx++) {
+                for (int cz = -LOAD_RADIUS; cz <= LOAD_RADIUS; cz++) {
+                    final int fx = cx, fz = cz;
+                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                }
+            }
+            for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
+            // With no player near, the world unloads idle chunks within a minute: pin them for the test.
+            int kept = onWorld(() -> keepLoaded(cs, true));
+            log.accept("SELFTEST loaded " + loads.size() + " chunks (" + kept + " pinned) in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
+            centre = onWorld(() -> {
+                int y = ground(16, 16) + 1;
+                halsmapper.core.world.WorldView v;
+                synchronized (m.lock) {
+                    v = new halsmapper.core.world.WorldView(m.world(world).chunks);
+                }
+                while (y < v.maxY() - 2 && !(v.isOpen(16, y, 16) && v.isOpen(16, y + 1, 16))) y++;
+                return new Pos(16, y, 16);
+            });
+            log.accept("SELFTEST centre " + centre);
+            checks();
+        } catch (Throwable e) {
+            log.accept("SELFTEST FAIL setup: " + e + " at " + Mapper.where(e));
+        } finally {
+            try {
+                if (w != null && !pinned.isEmpty()) onWorld(() -> keepLoaded(w.getChunkStore(), false));
+            } catch (Exception e) {
+                log.accept("SELFTEST couldn't unpin chunks: " + e);
+            }
+        }
+        log.accept("SELFTEST DONE " + passed + "/" + total + " passed");
+    }
+
+    private void checks() {
+        Places p = HalsMapperApi.places(MOD).orElse(null);
+        check("capabilities", () -> {
+            expect(p != null, "no Places installed");
+            Capabilities c = p.capabilities();
+            expect(c.sites().contains("caveEntrance"), "sites " + c.sites());
+            return "v" + c.version() + " sites=" + c.sites() + " prefabs=" + c.prefabs() + " route=" + c.describeRoute();
+        });
+        if (p == null) return;
+
+        check("chunk source", () -> onWorld(() -> {
+            WorldState ws;
+            synchronized (m.lock) {
+                ws = m.world(world);
+            }
+            halsmapper.core.world.SectionData sd = new halsmapper.core.world.SectionData(ws.chunks.sectionSize());
+            int read = 0, solid = 0;
+            long t0 = System.nanoTime();
+            for (int cx = -2; cx <= 2; cx++)
+                for (int cz = -2; cz <= 2; cz++)
+                    for (int sy = ws.chunks.minSection(); sy <= ws.chunks.maxSection(); sy++) {
+                        if (!ws.chunks.read(cx, sy, cz, sd)) continue;
+                        read++;
+                        for (int b : sd.blocks) if (b != 0) solid++;
+                    }
+            long us = (System.nanoTime() - t0) / 1000;
+            if (read == 0) throw new AssertionError("no section readable; isLoaded(0,0)=" + ws.chunks.isLoaded(0, 0));
+            return read + " sections read in " + us + " us (" + (us / read) + " us each), " + solid + " non-air cells; isLoaded(0,0)="
+                + ws.chunks.isLoaded(0, 0) + " isLoaded(40,40)=" + ws.chunks.isLoaded(40, 40);
+        }));
+        check("void analysis 5x5 chunks", () -> {
+            halsmapper.core.network.VoidAnalysis a;
+            synchronized (m.lock) {
+                WorldState ws = m.world(world);
+                a = new halsmapper.core.network.VoidAnalysis(new halsmapper.core.world.WorldView(ws.chunks), world, m.networkParams);
+                a.add(-2, -2, 2, 2, ws.chunks.minSection(), ws.chunks.maxSection());
+            }
+            Stepper job = a.job();
+            // Stepped here one grain at a time (in batches on the world thread) so each grain's time is known.
+            List<long[]> grains = new ArrayList<>();
+            Stepper.Status[] st = {Stepper.Status.CONTINUE};
+            while (st[0] == Stepper.Status.CONTINUE) {
+                onWorld(() -> {
+                    long end = System.nanoTime() + 20_000_000L;
+                    while (st[0] == Stepper.Status.CONTINUE && System.nanoTime() < end) {
+                        long t0 = System.nanoTime();
+                        synchronized (m.lock) {
+                            st[0] = job.step(halsmapper.core.work.Slices.grains(1));
+                        }
+                        grains.add(new long[] {grains.size(), (System.nanoTime() - t0) / 1000});
+                    }
+                    return null;
+                });
+            }
+            expect(st[0] == Stepper.Status.DONE, "status " + st[0] + " " + job.failure());
+            int total = grains.size();
+            List<long[]> slow = new ArrayList<>(grains);
+            slow.sort((x, y) -> Long.compare(y[1], x[1]));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8 && i < slow.size(); i++) {
+                sb.append(" #").append(slow.get(i)[0] - total).append('=').append(slow.get(i)[1] / 1000).append("ms");
+            }
+            log.accept("SELFTEST   voids: " + total + " grains, slowest (index from the end):" + sb);
+            synchronized (m.lock) {
+                halsmapper.core.network.Network n = a.network();
+                // Into the places cache, so describeSite by node id and describeRoute work from it even if a
+                // findSites below can't finish inside its 30 s.
+                m.networks.put(world, n);
+                halsmapper.core.network.Node best = null;
+                for (halsmapper.core.network.Node node : n.nodes()) {
+                    if (node.type != halsmapper.core.network.NodeType.CHAMBER || node.provisional) continue;
+                    Pos at = node.floor != null ? node.floor : node.pos;
+                    if (best == null || at.dist2(centre) < (best.floor != null ? best.floor : best.pos).dist2(centre)) best = node;
+                }
+                if (best != null) {
+                    Pos at = best.floor != null ? best.floor : best.pos;
+                    networkSite = new SiteRef(best.id, apiPos(at));
+                }
+                Map<String, Integer> types = new java.util.TreeMap<>();
+                for (halsmapper.core.network.Node node : n.nodes()) types.merge(node.type.id(), 1, Integer::sum);
+                return n.nodeCount() + " nodes " + types + ", " + n.edgeCount() + " edges";
+            }
+        });
+        check("survey 5x5 cold", () -> survey(-2, -2, 2, 2, false));
+        check("survey 5x5 cached", () -> survey(-2, -2, 2, 2, true));
+        check("survey r96 new ground", () -> {
+            // 400 blocks out: never loaded, so every chunk comes from the generator (V1.1 §2.9.4).
+            int s = 32, r = 96, x = 400, z = 400;
+            return survey(Math.floorDiv(x - r, s), Math.floorDiv(z - r, s), Math.floorDiv(x + r, s), Math.floorDiv(z + r, s), false);
+        });
+        check("findSites caveEntrance r64", () -> sites(p, "caveEntrance", 64));
+        check("findSites chamber r48", () -> sites(p, "chamber", 48));
+        check("findPrefabs r96", () -> prefabs(p));
+        check("describeSite", () -> {
+            SiteRef ref = someSite != null ? someSite : networkSite != null ? networkSite : SiteRef.at(apiPos(centre));
+            PollResult r = await(p, p.describeSite(ref, "detailed", null));
+            expect(r.status() == PollStatus.OK, r.status() + " " + r.reason() + " " + r.field());
+            return (ref.id() != null ? ref.id() : "here") + ": " + r.siteText().text().text();
+        });
+        check("describeRoute", () -> {
+            SiteRef to = someSite != null ? someSite : networkSite;
+            expect(to != null, "no site found to route to");
+            PollResult r = await(p, p.describeRoute(apiPos(centre), to, "detailed", null));
+            expect(r.status() == PollStatus.OK, r.status() + " " + r.reason() + " " + r.field());
+            StringBuilder b = new StringBuilder(r.routeText().length() + " paces");
+            for (int i = 0; i < r.routeText().steps().size() && i < 3; i++) b.append(" | ").append(r.routeText().steps().get(i).text().text());
+            return b.toString();
+        });
+        check("ore finder r2", () -> {
+            WorldState ws;
+            FinderJob job;
+            synchronized (m.lock) {
+                ws = m.world(world);
+                FinderQuery q = new FinderQuery(FinderKind.ORE, "any", centre).radius(2).all().asOperator();
+                job = new FinderJob(q, FinderJob.finderFor(q, ws.chunks, m.lang), ws.chunks, ws.inventory, clock(), null);
+            }
+            Stepper.Status st = runJob("ore", job);
+            expect(st == Stepper.Status.DONE, "status " + st + " " + job.failure());
+            synchronized (m.lock) {
+                return job.rows().size() + " rows" + (job.rows().isEmpty() ? "" : ", first: " + job.rows().get(0).label)
+                    + "; sections read " + job.scan().sectionsRead() + ", not loaded " + job.scan().notLoaded().size();
+            }
+        });
+        check("changes before edit r1", () -> {
+            ChangeReport rep = changes();
+            expect(rep.lines.isEmpty(), rep.lines.size() + " changes on an untouched area: " + (rep.lines.isEmpty() ? "" : rep.lines.get(0).text));
+            return "nothing new; chunks " + rep.chunks.size() + " " + statuses(rep) + (rep.notices.isEmpty() ? "" : " notices " + rep.notices);
+        });
+        check("scripted edit", this::edit);
+        check("change counter", () -> {
+            // On the world thread, taking the lock there: holding it here while waiting would deadlock with a job step.
+            int n = onWorld(() -> {
+                synchronized (m.lock) {
+                    return m.world(world).revalidate(-1, -1, 1, 1);
+                }
+            });
+            expect(n > 0, "no section marked dirty by its change counter");
+            return n + " section(s) marked dirty";
+        });
+        check("changes after edit r1", () -> {
+            ChangeReport rep = changes();
+            expect(!rep.lines.isEmpty(), "no changes found after the edit");
+            boolean tunnel = false, placed = false;
+            for (Cluster c : rep.clusters) {
+                if (c.shape.name().equals("TUNNEL")) tunnel = true;
+                if (c.group.name().equals("BUILT")) placed = true;
+            }
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < rep.lines.size() && i < 3; i++) b.append(" | ").append(rep.lines.get(i).text);
+            expect(tunnel && placed, "tunnel=" + tunnel + " placed=" + placed + ":" + b);
+            return rep.lines.size() + " lines" + b;
+        });
+        check("markers", () -> {
+            String owner = "test:" + MOD + ":selftest";
+            MarkerResult a = p.addMarker(MarkerRequest.exact(owner, Viewers.everyone(), apiPos(centre), "Self-test", "poi"));
+            expect(a.ok(), "add refused: " + a.reason() + " " + a.field());
+            List<MarkerInfo> l = p.listByOwner(owner);
+            expect(l.size() == 1, "listed " + l.size());
+            int removed = p.removeByOwner(owner);
+            expect(removed == 1 && p.listByOwner(owner).isEmpty(), "removed " + removed);
+            return "added " + a.id() + ", listed, removed";
+        });
+        check("map markers off the world thread", this::markersOffThread);
+        check("note page sends plain text", () -> {
+            // The client crashes on a Set of #PageTitle.Text whose value isn't a plain string (2026-11-11). Every
+            // Set the note page sends must carry a JSON string, never a message object. The game encodes a Set's
+            // value as {"0": <value>}: a string is {"0": "..."}, a raw message {"0": {"RawText": "..."}}.
+            var ui = new com.hypixel.hytale.server.core.ui.builder.UICommandBuilder();
+            NotePage.commands(ui, "A treasure map in words", "Follow the river.\n\nwritten in a shaky hand");
+            int sets = 0;
+            for (var c : ui.getCommands()) {
+                if (c.selector == null) continue;
+                sets++;
+                String d = c.data == null ? "" : c.data.trim();
+                int colon = d.indexOf(':');
+                String value = colon < 0 ? d : d.substring(colon + 1).trim();
+                expect(value.startsWith("\""), c.selector + " sent " + d);
+            }
+            expect(sets == 3, "sets " + sets);
+            return sets + " plain-text sets";
+        });
+        check("hunt create easy", () -> {
+            Hunt h = surveyedHunt("a");
+            createdHunt = h;
+            String first = h.note == null || h.note.steps.isEmpty() ? "(no steps)" : h.note.steps.get(0);
+            return "site " + h.siteId + " at " + h.sitePos + " (" + h.sitePos.distance(centre) + " blocks out), " + h.checkpoints.size()
+                + " checkpoints, " + h.changes.size() + " block changes; note '" + (h.note == null ? "" : h.note.title) + "': " + first
+                + (h.notice == null ? "" : "; " + h.notice);
+        });
+        check("hunt create on surveyed ground", () -> {
+            // Surveyed ground means the hunt's whole area (96 blocks: 7 x 7 chunks, more than the 5 x 5 surveyed
+            // above). Hunt "a" surveys it as a side effect; if "a" failed part way, finish it here, untimed, so this
+            // check measures what V1.1 §10 asks (2026-11-11: "a" failed in strict mode and "b" surveyed 10 chunks).
+            halsmapper.core.survey.AreaJob prep;
+            synchronized (m.lock) {
+                prep = halsmapper.core.survey.AreaJob.around(m.surveys.forWorld(world), centre.x, centre.z, 96, m.surveys.noWorkers());
+            }
+            expect(runJob("hunt area prep", prep) == Stepper.Status.DONE, "surveying the hunt's area: " + prep.failure());
+            long t0 = System.nanoTime();
+            Hunt h = surveyedHunt("b");
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            return ms + " ms (target under 1 s, V1.1 §10); site " + h.siteId + ", " + h.checkpoints.size() + " checkpoints";
+        });
+        check("hunt place, open, cancel", () -> {
+            Hunt h = createdHunt;
+            expect(h != null && m.hunts != null, "no hunt was created");
+            halsmapper.core.hunt.BlockChange chest = h.change("chest");
+            expect(chest != null, "no chest in " + h.changes);
+            String placed = onWorld(() -> {
+                m.hunts.startPlaced(w, h);
+                halsmapper.core.world.WorldView v;
+                synchronized (m.lock) {
+                    v = new halsmapper.core.world.WorldView(m.world(world).chunks);
+                }
+                halsmapper.core.blocks.BlockInfo b = v.info(chest.pos.x, chest.pos.y, chest.pos.z);
+                return b == null ? "unknown" : b.key;
+            });
+            expect(chest.key.equals(placed), "chest block at " + chest.pos + " is " + placed + ", not " + chest.key);
+            // The chest holds the template's items (playtest 2026-11-12: it was empty). Its container exists only in
+            // a ticking chunk (B-containers B7); a player nearby does that in play, the self-test asks for it.
+            w.getChunkStore().getChunkSectionReferenceAtBlockAsync(chest.pos.x, chest.pos.y, chest.pos.z, 4 /* SET_TICKING */)
+                .get(60, java.util.concurrent.TimeUnit.SECONDS);
+            int want = 0;
+            for (halsmapper.core.hunt.HuntSettings.Item it : m.hunts.settings().contents(h.mode)) want += it.count;
+            int items = -1;
+            for (int i = 0; i < 20 && items < want; i++) {
+                if (i > 0) Thread.sleep(250);
+                items = onWorld(() -> {
+                    m.hunts.retryFills(w);
+                    return m.hunts.itemsAt(w, chest.pos);
+                });
+            }
+            expect(want > 0 && items == want, "chest holds " + items + " items, want " + want);
+            onWorld(() -> {
+                m.hunts.containerOpened(w, chest.pos, UUID.fromString(h.player));
+                return null;
+            });
+            Hunt after = m.hunts.hunt(w, h.id);
+            expect(after != null && after.status == Hunt.Status.FOUND, "status after opening: " + (after == null ? "gone" : after.status));
+            boolean cancelled = onWorld(() -> m.hunts.cancel(w, h.id));
+            expect(cancelled, "cancel answered false");
+            return "chest " + placed + " at " + chest.pos + " holding " + items + " items; opened by the hunter: FOUND; cancelled and cleaned up";
+        });
+        check("hunt started and cleared by an owner key", () -> {
+            // HM-D026: an outside owner (a quest instance) starts a hunt under its own key; a second start returns
+            // the same hunt; clearing by the key removes it and its blocks.
+            expect(m.hunts != null, "no hunts");
+            Hunts.Spec sp = new Hunts.Spec();
+            sp.hunter = UUID.nameUUIDFromBytes("selftest-owner".getBytes());
+            sp.start = centre;
+            sp.mode = HuntMode.EASY;
+            sp.radius = 96;
+            sp.owner = "selftest:owner#1";
+            CompletableFuture<Hunts.Outcome> first = new CompletableFuture<>();
+            String refused = onWorld(() -> m.hunts.start(w, sp, first::complete));
+            expect(refused == null, "refused: " + refused);
+            Hunts.Outcome a = first.get(JOB_TIMEOUT_S, TimeUnit.SECONDS);
+            expect(a.ok(), "first start failed: " + a.failure);
+            CompletableFuture<Hunts.Outcome> second = new CompletableFuture<>();
+            onWorld(() -> m.hunts.start(w, sp, second::complete));
+            Hunts.Outcome b = second.get(10, TimeUnit.SECONDS);
+            expect(b.existing && b.hunt.id.equals(a.hunt.id), "second start made " + (b.hunt == null ? "nothing" : b.hunt.id));
+            boolean cleared = onWorld(() -> m.hunts.clearFor(w, sp.owner));
+            expect(cleared, "clearFor answered false");
+            expect(m.hunts.hunt(w, a.hunt.id) == null, "the hunt is still listed");
+            return "hunt " + a.hunt.id + " at " + a.hunt.siteId + "; second start returned it; cleared by its key";
+        });
+    }
+
+    private Hunt createdHunt;
+
+    private static String statuses(ChangeReport rep) {
+        Map<String, Integer> n = new LinkedHashMap<>();
+        for (ChangeReport.ChunkResult r : rep.chunks) n.merge(r.status.name(), 1, Integer::sum);
+        return n.toString();
+    }
+
+    private ChangeReport changes() throws Exception {
+        DncJob job;
+        synchronized (m.lock) {
+            WorldState ws = m.world(world);
+            DncSettings st = new DncSettings();
+            st.ignore.clear();
+            st.ignore.addAll(m.dncIgnore());
+            job = new DncJob("selftest", centre, 1, ws.chunks, ws.generator, BaselineFallback.NONE, st, m.lang);
+        }
+        Stepper.Status s = runJob("changes", job);
+        expect(s == Stepper.Status.DONE, "status " + s + " " + job.failure());
+        synchronized (m.lock) {
+            return job.report();
+        }
+    }
+
+    private String sites(Places p, String kind, int radius) throws Exception {
+        Map<String, Object> q = new LinkedHashMap<>();
+        q.put("kind", kind);
+        q.put("radius", radius);
+        q.put("limit", 3);
+        PollResult r = await(p, p.findSites(apiPos(centre), q));
+        expect(r.status() == PollStatus.OK || r.status() == PollStatus.NONE, r.status() + " " + r.reason() + " " + r.field());
+        if (r.status() == PollStatus.NONE) return "none within " + radius;
+        StringBuilder b = new StringBuilder();
+        for (SiteResult s : r.sites()) {
+            if (someSite == null) someSite = s.site();
+            b.append(s.kind()).append(" ").append(s.distance()).append("m depth ").append(s.depth()).append("; ");
+        }
+        return b.toString();
+    }
+
+    private String prefabs(Places p) throws Exception {
+        SignatureSet sigs = m.signatures();
+        expect(sigs != null, "signatures not ready");
+        TreeSet<String> tops = new TreeSet<>();
+        for (Signature s : sigs.all()) {
+            int slash = s.prefab.indexOf('/');
+            tops.add(slash < 0 ? s.prefab : s.prefab.substring(0, slash));
+        }
+        PollResult r = await(p, p.findPrefabs(apiPos(centre), new PrefabQuery(new ArrayList<>(tops), 96, 5, 85)));
+        expect(r.status() == PollStatus.OK || r.status() == PollStatus.NONE, r.status() + " " + r.reason() + " " + r.field());
+        if (r.status() == PollStatus.NONE) return "none within 96 (searched " + tops.size() + " top folders)";
+        StringBuilder b = new StringBuilder();
+        for (PrefabResult f : r.prefabs()) b.append(f.family()).append(" ").append(f.match()).append("% x").append(f.pieces()).append("; ");
+        return b.toString();
+    }
+
+    /** A 1x2x8 tunnel dug below the ground near the centre, and a hollow 3x3x3 plank box on the ground beside it. */
+    private String edit() throws Exception {
+        return onWorld(() -> {
+            ChunkStore cs = w.getChunkStore();
+            String planksKey = null;
+            var map = BlockType.getAssetMap();
+            for (int i = 0; i < map.getNextIndex() && planksKey == null; i++) {
+                BlockType t = map.getAsset(i);
+                if (t != null && t.getId().endsWith("_Planks") && String.valueOf(t.getMaterial()).equals("Solid")) planksKey = t.getId();
+            }
+            if (planksKey == null) throw new AssertionError("no planks block");
+            BlockType planks = BlockType.fromString(planksKey), air = BlockType.fromString(BlockType.EMPTY_KEY);
+            int planksId = map.getIndex(planksKey), airId = map.getIndex(BlockType.EMPTY_KEY);
+            int edited = 0;
+            int ty = ground(4, 16) - 6;
+            for (int x = 4; x < 12; x++)
+                for (int y = ty; y < ty + 2; y++) edited += set(cs, x, y, 16, airId, air);
+            int by = ground(22, 22) + 1;
+            for (int x = 21; x <= 23; x++)
+                for (int z = 21; z <= 23; z++)
+                    for (int y = by; y <= by + 2; y++) {
+                        boolean shell = x == 21 || x == 23 || z == 21 || z == 23 || y == by || y == by + 2;
+                        if (shell) edited += set(cs, x, y, z, planksId, planks);
+                    }
+            return edited + " cells set (tunnel y " + ty + ", box on y " + by + ", " + planksKey + ")";
+        });
+    }
+
+    private static int set(ChunkStore cs, int x, int y, int z, int id, BlockType t) {
+        Ref<ChunkStore> sec = cs.getChunkSectionReferenceAtBlock(x, y, z);
+        if (sec == null) return 0;
+        return BlockOperations.setBlock(cs, sec, x, y, z, id, t, 0, 0, 0) ? 1 : 0;
+    }
+}

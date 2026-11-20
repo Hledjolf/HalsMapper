@@ -1,0 +1,13 @@
+{
+  "Group": "Hledjolf",
+  "Name": "HalsMapper",
+  "Version": "${version}",
+  "Description": "Map information for operators and quest writers: what each chunk holds, finders, map markers, new-construction reports, and a tunnel-and-chamber network with routes and descriptions.",
+  "Authors": [
+    { "Name": "Hledjolf" }
+  ],
+  "Main": "halsmapper.hytale.HalsMapperPlugin",
+  "ServerVersion": "*",
+  "IncludesAssetPack": true,
+  "Dependencies": { "Hledjolf:CommandDeck": ">=1.3.0" }
+}

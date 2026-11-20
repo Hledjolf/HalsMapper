@@ -1,0 +1,13 @@
+{
+  "find.ore.one": "{block}",
+  "find.ore.vein": "{block} vein ({n})",
+  "find.stone": "{block} ({n})",
+  "find.fluid.pool": "Pool of {fluid} ({n})",
+  "find.spawner.marker": "Spawn marker: {what}",
+  "find.spawner.block": "Spawner block: {what}",
+  "find.spawner.prefab": "Prefab spawner: {what}",
+  "find.mob": "{role} ({n})",
+  "find.level": "level {k} of {n}",
+  "find.notLoaded": "{n} chunks not loaded",
+  "find.none": "Nothing found yet."
+}

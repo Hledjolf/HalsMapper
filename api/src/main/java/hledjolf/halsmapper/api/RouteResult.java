@@ -1,0 +1,20 @@
+package hledjolf.halsmapper.api;
+
+import java.util.List;
+
+/**
+ * A {@code findRoute} result (contract §6a): totals in paces and blocks, and the nodes from start to end.
+ * {@code length} includes the overland walk to the route's first node (0.6, amended 2026-11-18). {@code retraces} is
+ * true when the route comes back within 4 blocks of a stretch it walked more than 24 paces earlier: answered only
+ * with {@code outward: "prefer"} (or {@code false}, where it's never tested and always false).
+ */
+public record RouteResult(int length, int climb, int drop, List<RouteNode> nodes, boolean retraces) {
+    public RouteResult {
+        nodes = List.copyOf(nodes);
+    }
+
+    /** As before 0.6's amendment: {@code retraces} false. */
+    public RouteResult(int length, int climb, int drop, List<RouteNode> nodes) {
+        this(length, climb, drop, nodes, false);
+    }
+}

@@ -1,0 +1,103 @@
+{
+  "schema": 1,
+  "glow": "Lore_Note_Glow",
+  "glowRange": 48,
+  "glowEveryMs": 2000,
+  "container": "Furniture_Crude_Chest_Small",
+  "contents": [
+    {
+      "item": "Ingredient_Bar_Copper",
+      "count": 6
+    },
+    {
+      "item": "Ingredient_Bar_Silver",
+      "count": 2
+    },
+    {
+      "item": "Rock_Gem_Topaz",
+      "count": 1
+    }
+  ],
+  "stepsPerPage": 4,
+  "reachWithin": 4,
+  "modes": {
+    "easy": {
+      "minDistance": 48,
+      "maxDistance": 96,
+      "maxPaces": 150,
+      "checkpointsMin": 3,
+      "checkpointsMax": 5,
+      "minEdges": 0,
+      "depthMin": -1,
+      "depthMax": -1,
+      "caveOptional": true,
+      "recordStep": 12,
+      "maxGap": 24
+    },
+    "easy-words": {
+      "minDistance": 48,
+      "maxDistance": 96,
+      "maxPaces": 150,
+      "checkpointsMin": 3,
+      "checkpointsMax": 5,
+      "minEdges": 0,
+      "depthMin": -1,
+      "depthMax": -1,
+      "caveOptional": true,
+      "recordStep": 12,
+      "maxGap": 24
+    },
+    "medium": {
+      "minDistance": 80,
+      "maxDistance": 128,
+      "maxPaces": 250,
+      "checkpointsMin": 3,
+      "checkpointsMax": 5,
+      "minEdges": 0,
+      "depthMin": -1,
+      "depthMax": -1,
+      "caveOptional": true,
+      "recordStep": 12,
+      "contents": [
+        {
+          "item": "Ingredient_Bar_Silver",
+          "count": 5
+        },
+        {
+          "item": "Ingredient_Bar_Gold",
+          "count": 2
+        },
+        {
+          "item": "Rock_Gem_Ruby",
+          "count": 1
+        }
+      ]
+    },
+    "hard": {
+      "minDistance": 192,
+      "maxDistance": 384,
+      "maxPaces": 600,
+      "checkpointsMin": 5,
+      "checkpointsMax": 9,
+      "minEdges": 3,
+      "depthMin": 10,
+      "depthMax": 60,
+      "caveOptional": false,
+      "recordStep": 16,
+      "contents": [
+        {
+          "item": "Ingredient_Bar_Gold",
+          "count": 6
+        },
+        {
+          "item": "Rock_Gem_Diamond",
+          "count": 2
+        },
+        {
+          "item": "Rock_Gem_Emerald",
+          "count": 2
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+hunt.quest.title = Treasure Hunt
+hunt.quest.summary = A chest waits in a cave near where you stand. On Easy, follow the lights to it; on Medium, find it from its coordinates alone.
+hunt.mode.easy = Easy
+hunt.mode.medium = Medium
+hunt.mode.hard = Hard
+mode.future = For future release
+hunt.quest.follow = Follow the lights to the treasure, from one place to the next.
+hunt.quest.follow.show = Checkpoint {n} of {total}
+hunt.quest.follow.hint = A glow and a map marker show the next place to go.
+hunt.quest.open = The treasure is here somewhere. Find the chest and open it.
+hunt.quest.open.show = Chest opened
+hunt.quest.open.hint = It's on the floor of the last place the directions lead to.
+hunt.quest.done = You found the treasure!
+hunt.quest.reward = Treasure found
+hunt.quest.find = A chest waits in a cave at these coordinates. Find it and open it.
+hunt.quest.find.show = Find the chest
+hunt.quest.find.hint = It stands on a floor you can walk to, in the open. Compare with /whereami.

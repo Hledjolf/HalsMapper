@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "about": "Which prefab families Hal's Mapper searches. A prefab's family is the first two folders of its name (Mineshaft/Dry, Npc/Kweebec). A rule applies to every prefab whose name starts with its prefix at a folder boundary; the longest matching prefix wins. Prefabs no rule names are searched when defaultEnabled is true. Operators override rules in their own copy.",
+  "defaultEnabled": true,
+  "families": [
+    {"prefix": "Orbis/Trees", "enabled": false},
+    {"prefix": "Orbis/Plants", "enabled": false},
+    {"prefix": "Orbis/Rocks", "enabled": false},
+    {"prefix": "Plants", "enabled": false},
+    {"prefix": "Rock_Formations", "enabled": false},
+    {"prefix": "Cave/Stalagmites", "enabled": false},
+    {"prefix": "Testing", "enabled": false},
+    {"prefix": "TestTree", "enabled": false},
+    {"prefix": "SFX_Emitters", "enabled": false},
+    {"prefix": "Spawn/Spawners_Trees_Birch", "enabled": false},
+    {"prefix": "Spawn/Spawners_Trees_Oak", "enabled": false},
+    {"prefix": "Spawn/Spawners_Rocks_Stone", "enabled": false},
+    {"prefix": "Cave/Nodes", "enabled": true}
+  ]
+}

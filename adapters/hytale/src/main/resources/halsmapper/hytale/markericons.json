@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "comment": "Hal's Mapper's marker icon names to the game's map marker images (Common/UI/WorldMap/MapMarkers in the game's assets). Probe P4 confirms the form the game expects. Unknown names fall back to poi.",
+  "icons": {
+    "poi": "Coordinate.png",
+    "quest": "UserE.png",
+    "treasure": "UserF.png",
+    "npc": "Campfire.png",
+    "danger": "GoblinBreach.png",
+    "entrance": "Portal.png",
+    "route": "Warp.png",
+    "ore": "UserB.png",
+    "fluid": "UserC.png",
+    "mob": "HuntSite.png",
+    "spawner": "Spawn.png",
+    "prefab": "Prefab.png",
+    "change": "UserD.png"
+  }
+}
