@@ -330,6 +330,11 @@ public final class HalsMapperPlugin extends JavaPlugin {
                 m.saveAll();
             }
         }
+        if (m != null) {
+            synchronized (m.lock) {
+                m.places.huntStarter.clear();
+            }
+        }
         HalsMapperApi.uninstall();
         TestRunner t = testRunner;
         if (t != null) t.shutdown();

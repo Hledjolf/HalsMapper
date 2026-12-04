@@ -69,9 +69,7 @@ public final class ChangeDescriber {
     private String names(Cluster c) {
         List<String> out = new ArrayList<>();
         for (String key : c.topKeys) {
-            BlockInfo info = blocks.byKey(key);
-            String name = info == null ? key : info.displayName;
-            out.add(name.toLowerCase(Locale.ROOT));
+            out.add(halsmapper.core.find.Names.spoken(blocks, key));
         }
         return lang.list(out);
     }

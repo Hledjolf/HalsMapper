@@ -68,10 +68,17 @@ public final class SiteDescriber {
                 out.add(new Fact(Fact.Kind.LANDMARK, key, count, LANDMARK + count, null));
                 continue;
             }
-            if (count < cfg.distinctMinCells || here == 0 || regionTotal == 0) continue;
-            Integer rc = ctx.region.get(key);
-            double regionShare = Math.max(rc == null ? 0 : rc, 1) / (double) regionTotal;
-            double ratio = (count / (double) here) / regionShare;
+            if (count < cfg.distinctMinCells || here == 0) continue;
+            double ratio;
+            if (regionTotal == 0) {
+                // Nothing to compare with, so no block can be told apart; an ore may be worth saying anyway.
+                BlockInfo b = blocks.byKey(key);
+                ratio = ctx.oresWithoutRegion && b != null && b.cls == BlockClass.ORE ? cfg.distinctRatio : 0;
+            } else {
+                Integer rc = ctx.region.get(key);
+                double regionShare = Math.max(rc == null ? 0 : rc, 1) / (double) regionTotal;
+                ratio = (count / (double) here) / regionShare;
+            }
             if (ratio < cfg.distinctRatio) continue;
             double score = ratio * multiplier(key);
             out.add(new Fact(Fact.Kind.BLOCK, key, count, score, wall(n, key, ctx)));
@@ -100,8 +107,55 @@ public final class SiteDescriber {
                 }
             }
         }
+        if (ctx.network != null && cfg.neighbourSharedPercent != 100) out = discountShared(n, ctx.network, out);
         Collections.sort(out);
         return out;
+    }
+
+    /**
+     * V1.1 §4.1, "Different from its neighbours": a block, pool or furnishing fact that a node one edge away also has
+     * keeps {@code neighbourSharedPercent} of its score. Landmarks and spawners keep theirs.
+     */
+    private List<Fact> discountShared(Node n, Network net, List<Fact> facts) {
+        List<Node> near = new ArrayList<>();
+        for (Edge e : net.edgesAt(n.id)) {
+            if (e == null) continue;
+            Node other = net.node(n.id.equals(e.from) ? e.to : e.from);
+            if (other != null && other != n && !near.contains(other)) near.add(other);
+        }
+        if (near.isEmpty()) return facts;
+        double keep = cfg.neighbourSharedPercent / 100.0;
+        List<Fact> out = new ArrayList<>(facts.size());
+        for (Fact f : facts) {
+            boolean shared = false;
+            for (Node o : near) {
+                if (sharedBy(o, f)) {
+                    shared = true;
+                    break;
+                }
+            }
+            out.add(shared ? new Fact(f.kind, f.key, f.count, f.score * keep, f.wall) : f);
+        }
+        return out;
+    }
+
+    private boolean sharedBy(Node o, Fact f) {
+        switch (f.kind) {
+            case BLOCK: {
+                Integer c = o.exposed.get(f.key);
+                return c != null && c >= cfg.distinctMinCells;
+            }
+            case POOL: {
+                Integer c = o.fluids.get(f.key);
+                return c != null && c >= cfg.poolMinCells;
+            }
+            case FURNISHING: {
+                Integer c = o.furnishings.get(f.key);
+                return c != null && c > 0;
+            }
+            default:
+                return false;
+        }
     }
 
     private double multiplier(String key) {
@@ -133,10 +187,54 @@ public final class SiteDescriber {
         chosen.add(new Fact(Fact.Kind.SHAPE, n.type.id(), 1, 0, null));
         String np = nounPhrase(n, true);
         if (TERSE.equals(style)) return new Description(sentence(np), chosen);
-        List<Fact> facts = facts(n, ctx);
-        List<Fact> top = facts.subList(0, Math.min(cfg.maxFacts, facts.size()));
+        List<Fact> top = top(n, ctx);
         chosen.addAll(top);
-        return new Description(sentence(np + with(top)), chosen);
+        String runs = runs(n, ctx.network);
+        String with = with(top);
+        return new Description(sentence(runs == null ? np + with : np + " " + runs + (with.isEmpty() ? "" : "," + with)), chosen);
+    }
+
+    /** {@link #runs}: ways out closer together than this (flat) don't show which way a hall goes. */
+    static final int RUNS_MIN = 8;
+
+    /**
+     * Which way a hall goes: "running north to south and sloping down" (1.0.1 playtest: the survey's halls are what a
+     * player calls a tunnel, and only passages said their direction). Between its two ways out that are furthest apart,
+     * the higher first when it slopes; with fewer, along its longer side. Null when it isn't a hall, or has no direction.
+     */
+    private String runs(Node n, Network net) {
+        if (!n.hall) return null;
+        List<Pos> ways = new ArrayList<>();
+        if (net != null) {
+            for (Edge e : net.edgesAt(n.id)) ways.add(PathFinder.leg(net, e, e.from.equals(n.id)).get(0));
+        }
+        Pos a = null, b = null;
+        long far = (long) RUNS_MIN * RUNS_MIN - 1;
+        for (int i = 0; i < ways.size(); i++) {
+            for (int j = i + 1; j < ways.size(); j++) {
+                long dx = ways.get(i).x - ways.get(j).x, dz = ways.get(i).z - ways.get(j).z;
+                if (dx * dx + dz * dz <= far) continue;
+                far = dx * dx + dz * dz;
+                a = ways.get(i);
+                b = ways.get(j);
+            }
+        }
+        if (a == null) {
+            if (n.bounds.isEmpty()) return null;
+            int sx = n.bounds.sizeX(), sz = n.bounds.sizeZ();
+            if (Math.max(sx, sz) < RUNS_MIN || 2 * Math.max(sx, sz) < 3 * Math.min(sx, sz)) return null;
+            a = new Pos(0, 0, 0);
+            b = sx > sz ? new Pos(1, 0, 0) : new Pos(0, 0, 1);
+        }
+        if (b.y > a.y) {
+            Pos up = b;
+            b = a;
+            a = up;
+        }
+        int to = Compass.point(Compass.heading(b.x - a.x, b.z - a.z));
+        int from = Compass.point(Compass.heading(a.x - b.x, a.z - b.z));
+        return lang.get(a.y - b.y >= 3 ? "site.hall.down" : "site.hall.level",
+            "from", lang.get("dir." + Compass.POINTS[from]), "to", lang.get("dir." + Compass.POINTS[to]));
     }
 
     /** "in the chamber with a pool of water": for the finders' Where column (V1.1 §5). */
@@ -198,6 +296,12 @@ public final class SiteDescriber {
         String list = facts.size() == 1 ? phrase(facts.get(0))
             : lang.get("site.and2", "a", phrase(facts.get(0)), "b", phrase(facts.get(1)));
         return lang.get("site.with", "facts", list);
+    }
+
+    /** The facts a description names: the best {@code maxFacts}. */
+    public List<Fact> top(Node n, SiteContext ctx) {
+        List<Fact> facts = facts(n, ctx);
+        return facts.subList(0, Math.min(cfg.maxFacts, facts.size()));
     }
 
     /** One fact as words. */
@@ -290,11 +394,9 @@ public final class SiteDescriber {
     // Words
     // ---------------------------------------------------------------------------------------------------
 
-    /** The block's display name, lower-cased; a humanized key when the table doesn't know it. */
+    /** The block's name for a sentence ("copper ore", {@link halsmapper.core.find.Names#spoken}). */
     public String blockName(String key) {
-        BlockInfo b = blocks.byKey(key);
-        if (b == null || b.displayName == null || b.displayName.equals(b.key)) return humanize(key);
-        return b.displayName.toLowerCase(Locale.ROOT);
+        return halsmapper.core.find.Names.spoken(blocks, key);
     }
 
     public String fluidName(String key) {

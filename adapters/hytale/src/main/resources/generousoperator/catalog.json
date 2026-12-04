@@ -7,9 +7,9 @@
   "kits": [
     {
       "id": "treasure-easy",
-      "name": "Treasure Hunt: Easy",
+      "name": "Treasure Map: Easy",
       "description": "What the Easy treasure chest holds: a few copper and silver bars and a topaz.",
-      "group": "Treasure Hunt",
+      "group": "Treasure Map",
       "tags": [
         "quest",
         "treasure"
@@ -31,9 +31,9 @@
     },
     {
       "id": "treasure-medium",
-      "name": "Treasure Hunt: Medium",
+      "name": "Treasure Map: Medium",
       "description": "What the Medium treasure chest holds: silver and gold bars and a ruby.",
-      "group": "Treasure Hunt",
+      "group": "Treasure Map",
       "tags": [
         "quest",
         "treasure"

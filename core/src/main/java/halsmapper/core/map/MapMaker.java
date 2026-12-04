@@ -452,6 +452,7 @@ public final class MapMaker {
             // Landmarks: each route node's most salient fact (V1.1 §4.1).
             if (in.describer != null && in.net != null && !sh.overworld) {
                 SiteContext ctx = in.ctx != null ? in.ctx : new SiteContext();
+                if (ctx.network == null) ctx.network = in.net;
                 for (String nid : in.route.nodes) {
                     Node n = in.net.node(nid);
                     if (n == null) continue;

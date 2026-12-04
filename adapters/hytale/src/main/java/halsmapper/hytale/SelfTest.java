@@ -186,6 +186,69 @@ final class SelfTest {
     }
 
     /**
+     * Test runs only ({@code -Dhalsmapper.describeCheck=<x>,<z>,<radius>}): what {@code /hm describe} says in the chambers
+     * and tunnels nearest a point, asked as the command asks it, with a position and no site id (HM-D070). Lines start
+     * "DESCRIBECHECK"; what each sentence was made from is in the "places:" log line before it.
+     */
+    private void describeCheck(String arg) throws Exception {
+        Places p = HalsMapperApi.places(MOD).orElse(null);
+        if (p == null) {
+            log.accept("DESCRIBECHECK no places API");
+            return;
+        }
+        String[] a = arg.split(",");
+        int x = Integer.parseInt(a[0].trim()), z = Integer.parseInt(a[1].trim()), r = Integer.parseInt(a[2].trim());
+        AreaJob job;
+        synchronized (m.lock) {
+            job = AreaJob.around(m.surveys.forWorld(world), x, z, r, m.surveys.noWorkers());
+        }
+        runJob("describe check", job);
+        Map<Pos, String> spots = new LinkedHashMap<>();
+        synchronized (m.lock) {
+            halsmapper.core.network.Network net = job.network();
+            List<halsmapper.core.network.Node> nodes = new ArrayList<>();
+            for (halsmapper.core.network.Node n : net.nodes()) {
+                if (n.floor != null && n.depth > 0 && n.type != halsmapper.core.network.NodeType.SURFACE) nodes.add(n);
+            }
+            nodes.sort((n, o) -> Long.compare(flat2(n.pos, x, z), flat2(o.pos, x, z)));
+            for (halsmapper.core.network.Node n : nodes.subList(0, Math.min(14, nodes.size()))) spots.put(n.floor, n.id);
+            int tunnels = 0;
+            for (halsmapper.core.network.Node n : nodes) {
+                for (halsmapper.core.network.Edge e : net.edgesAt(n.id)) {
+                    if (tunnels >= 4 || e.polyline.size() < 5 || e.kind != halsmapper.core.network.EdgeKind.TUNNEL) continue;
+                    if (spots.put(e.polyline.get(e.polyline.size() / 2), e.id) == null) tunnels++;
+                }
+            }
+        }
+        ChunkStore cs = Universe.get().getWorld(world).getChunkStore();
+        java.util.TreeSet<String> different = new java.util.TreeSet<>();
+        int asked = 0;
+        for (Map.Entry<Pos, String> s : spots.entrySet()) {
+            Pos at = s.getKey();
+            List<CompletableFuture<Ref<ChunkStore>>> loads = new ArrayList<>();
+            int cx = Math.floorDiv(at.x, 32), cz = Math.floorDiv(at.z, 32);
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    final int fx = cx + dx, fz = cz + dz;
+                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                }
+            }
+            for (CompletableFuture<Ref<ChunkStore>> f : loads) f.get(120, TimeUnit.SECONDS);
+            PollResult res = await(p, p.describeSite(SiteRef.at(apiPos(at)), "detailed", null));
+            String words = res.status() == PollStatus.OK ? res.siteText().text().text() : res.status() + " " + res.reason();
+            log.accept("DESCRIBECHECK " + at.x + "," + at.y + "," + at.z + " (" + s.getValue() + "): " + words);
+            different.add(words);
+            asked++;
+        }
+        log.accept("DESCRIBECHECK done: " + asked + " places, " + different.size() + " different sentences");
+    }
+
+    private static long flat2(Pos p, int x, int z) {
+        long dx = p.x - x, dz = p.z - z;
+        return dx * dx + dz * dz;
+    }
+
+    /**
      * Test runs only ({@code -Dhalsmapper.dumpNodes=<id>;<id>}): stitches the survey around each node as a hunt does
      * and logs the node, its exits, the nodes at their far ends and every node within 24 blocks (HM-D025: why was a
      * site a dead end). Lines start "NODEDUMP"; also written to the world's folder as node-dump.txt.
@@ -762,6 +825,14 @@ final class SelfTest {
             b.append(", ").append(rt.length()).append(" long, ").append(rt.nodes().size()).append(" checkpoints (")
                 .append(over).append(" overland waypoints), widest gap ").append(maxGapSeen).append(" straight, retraces ")
                 .append(rt.retraces()).append(", chest at ").append(rt.nodes().get(rt.nodes().size() - 1).pos());
+            // Contract 1.1: the trail's size and its widest gap (at most 6).
+            int trailGap = 0;
+            for (int i = 1; i < rt.trail().size(); i++) {
+                hledjolf.halsmapper.api.Pos u = rt.trail().get(i - 1), v = rt.trail().get(i);
+                int dx = v.x() - u.x(), dy = v.y() - u.y(), dz = v.z() - u.z();
+                trailGap = Math.max(trailGap, (int) Math.ceil(Math.sqrt((double) dx * dx + dy * dy + dz * dz)));
+            }
+            b.append(", trail ").append(rt.trail().size()).append(" points, widest ").append(trailGap);
         }
         log.accept(b.toString());
         if (rr.route() != null && System.getProperty("halsmapper.routeNodes") != null) {
@@ -902,6 +973,11 @@ final class SelfTest {
                 siteCheck(sc);
                 return;
             }
+            String dc = System.getProperty("halsmapper.describeCheck");
+            if (dc != null && !dc.isEmpty()) {
+                describeCheck(dc);
+                return;
+            }
             String dump = System.getProperty("halsmapper.dumpNodes");
             if (dump != null && !dump.isEmpty()) {
                 dumpNodes(dump);
@@ -949,9 +1025,30 @@ final class SelfTest {
             expect(p != null, "no Places installed");
             Capabilities c = p.capabilities();
             expect(c.sites().contains("caveEntrance"), "sites " + c.sites());
+            expect(c.routeTrail() && c.huntStarter(), "1.1: route.trail " + c.routeTrail() + ", huntStarter " + c.huntStarter());
             return "v" + c.version() + " sites=" + c.sites() + " prefabs=" + c.prefabs() + " route=" + c.describeRoute();
         });
         if (p == null) return;
+
+        // Contract 1.1, section 6c: one starter, the first wins; the same one again is a no-op; unregistering frees it.
+        check("hunt starter slot", () -> {
+            Places other = HalsMapperApi.places("Hledjolf:SelfTestOther").orElse(null);
+            expect(other != null, "no Places for a second mod");
+            hledjolf.halsmapper.api.HuntStarter a = (player, mode) -> new hledjolf.halsmapper.api.StartResult(true, null);
+            hledjolf.halsmapper.api.HuntStarter b = (player, mode) -> new hledjolf.halsmapper.api.StartResult(true, null);
+            try {
+                expect(p.registerHuntStarter(a), "the first registration was refused (is another mod's starter registered?)");
+                expect(p.registerHuntStarter(a), "the same starter again was refused");
+                expect(!other.registerHuntStarter(b), "a second mod's starter was taken");
+                p.unregisterHuntStarter(b);
+                p.unregisterHuntStarter(a);
+                expect(other.registerHuntStarter(b), "the slot didn't free after unregistering");
+            } finally {
+                p.unregisterHuntStarter(a);
+                other.unregisterHuntStarter(b);
+            }
+            return "first wins, second refused, freed on unregister";
+        });
 
         check("chunk source", () -> onWorld(() -> {
             WorldState ws;

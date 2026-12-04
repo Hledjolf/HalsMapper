@@ -46,6 +46,21 @@ public final class TreasurePlacer {
         return pl.isEmpty() ? site.pos : pl.get(0);
     }
 
+    /**
+     * The route's first point inside the site's bounds (2 blocks of slack around, no higher than its top, as
+     * {@code inSite}), or null when it never enters them or the site has none. 1.0.1 (HM-045, HM-D052): the
+     * arrival can be outside the bounds (a route that comes in over a ledge), and a walk from there found no
+     * cell inside the site; the walk is then tried again from here.
+     */
+    static Pos entry(Route route, Node site) {
+        halsmapper.core.geom.Box b = site.bounds;
+        if (b == null || b.isEmpty()) return null;
+        for (Pos p : route.polyline) {
+            if (p.x >= b.minX - 2 && p.x <= b.maxX + 2 && p.z >= b.minZ - 2 && p.z <= b.maxZ + 2 && p.y >= b.minY - 2 && p.y <= b.maxY) return p;
+        }
+        return null;
+    }
+
     /** Easy's chest is in plain sight of the way in, within this many blocks (V1.2 §2.2). */
     public static final int SIGHT_BLOCKS = 12;
 
@@ -70,6 +85,8 @@ public final class TreasurePlacer {
         private final HuntMode mode;
         private final HuntSettings s;
         private final Pos mouth;
+        /** Where the route first enters the site's bounds, for the second try ({@link TreasurePlacer#entry}); may be null. */
+        private final Pos entry;
         private final int r;
         private final int box;
         private final int y0, y1;
@@ -87,11 +104,18 @@ public final class TreasurePlacer {
             this.mode = mode;
             this.s = s;
             this.mouth = arrival(route, site);
+            Pos in = entry(route, site);
+            this.entry = in == null || in.equals(mouth) ? null : in;
             this.r = Math.max(site.radius, 2) + 2;
             this.box = r + 2;
             Pos c = site.floor != null ? site.floor : site.pos;
-            this.y0 = Math.min(c.y, mouth.y) - 8;
-            this.y1 = Math.max(c.y, mouth.y) + 4;
+            int lo = Math.min(c.y, mouth.y), hi = Math.max(c.y, mouth.y);
+            if (entry != null) {
+                lo = Math.min(lo, entry.y);
+                hi = Math.max(hi, entry.y);
+            }
+            this.y0 = lo - 8;
+            this.y1 = hi + 4;
             this.y = y0 - 1;
         }
 
@@ -103,6 +127,12 @@ public final class TreasurePlacer {
                     int sx = site.pos.x, sz = site.pos.z;
                     int bx0 = Math.min(sx - box, mouth.x - 2), bx1 = Math.max(sx + box, mouth.x + 2);
                     int bz0 = Math.min(sz - box, mouth.z - 2), bz1 = Math.max(sz + box, mouth.z + 2);
+                    if (entry != null) {
+                        bx0 = Math.min(bx0, entry.x - 2);
+                        bx1 = Math.max(bx1, entry.x + 2);
+                        bz0 = Math.min(bz0, entry.z - 2);
+                        bz1 = Math.max(bz1, entry.z + 2);
+                    }
                     if (!v.prefetch(bx0, y, bz0, bx1, y, bz1)) return false;
                     y++;
                     return false;
@@ -150,11 +180,12 @@ public final class TreasurePlacer {
             int sx = site.pos.x, sz = site.pos.z;
             boolean nearSite = Math.abs(x - sx) <= box && Math.abs(z - sz) <= box;
             boolean nearMouth = Math.abs(x - mouth.x) <= 2 && Math.abs(z - mouth.z) <= 2;
-            return nearSite || nearMouth;
+            boolean nearEntry = entry != null && Math.abs(x - entry.x) <= 2 && Math.abs(z - entry.z) <= 2;
+            return nearSite || nearMouth || nearEntry;
         }
 
-        /** The standing cell nearest the arrival point: below it, or within 2 blocks around. */
-        private Pos start() {
+        /** The standing cell nearest a point on the route (the arrival, or the entry): below it, or within 2 blocks around. */
+        private Pos start(Pos mouth) {
             Pos best = null;
             long bestD = Long.MAX_VALUE;
             for (int dy = 2; dy >= -8; dy--)
@@ -175,10 +206,20 @@ public final class TreasurePlacer {
         /** Why the last choice came out as it did, for logs and tests: counts at each filter. */
         public String diag = "";
 
+        /** From the arrival; when that finds no spot, again from where the route enters the site (1.0.1, HM-045). */
         private Pos choose() {
-            Pos from = start();
+            Pos p = choose(mouth);
+            if (p != null || entry == null) return p;
+            String first = diag;
+            p = choose(entry);
+            diag = first + "; from the entry: " + diag;
+            return p;
+        }
+
+        private Pos choose(Pos mouth) {
+            Pos from = start(mouth);
             if (from == null) {
-                diag = "no standing cell at the arrival " + mouth;
+                diag = "no standing cell at " + mouth;
                 return null;
             }
             java.util.HashSet<Pos> seen = new java.util.HashSet<>();

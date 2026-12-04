@@ -17,8 +17,18 @@ public final class SiteContext {
     public final Map<String, Map<String, Integer>> spawners = new HashMap<>();
     /** Operators and quests that ask: spawners become candidate facts. */
     public boolean includeSpawners;
+    /**
+     * With no region histogram, ores still count as distinctive ("Describe here" on unsurveyed ground). Off for route and
+     * hunt words, which name no block without a region.
+     */
+    public boolean oresWithoutRegion;
     /** Optional: where a block key sits in a node's boundary, to name its wall. */
     public BlockLocator locator;
+    /**
+     * Optional: the network the described nodes are in. With it, a fact the node's neighbours share (within one edge)
+     * scores less (V1.1 §4.1, "Different from its neighbours"). Without it, every fact scores as if unshared.
+     */
+    public halsmapper.core.network.Network network;
 
     /** Port: the middle of a node's exposed cells of one block key, or null. */
     public interface BlockLocator {

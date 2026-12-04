@@ -1,6 +1,6 @@
 {
   "format": "questgenerator.quests",
-  "format_version": "0.1",
+  "format_version": "1.0",
   "kind": "quest",
   "id": "treasure-hunt",
   "type": "side",

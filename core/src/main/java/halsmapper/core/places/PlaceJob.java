@@ -17,6 +17,11 @@ public interface PlaceJob extends Stepper {
         return null;
     }
 
+    /** With an answer: a line for the server log saying what it was (a description's words), or null for none. */
+    default String said() {
+        return null;
+    }
+
     /** With an empty answer: the share of the search area surveyed (0-100), or -1 when unknown (HM-D045). */
     default int surveyed() {
         return -1;

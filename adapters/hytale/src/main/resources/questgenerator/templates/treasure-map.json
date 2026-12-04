@@ -1,0 +1,18 @@
+{ "format": "questgenerator.templates", "format_version": "1.0", "kind": "template",
+  "id": "treasure-map",
+  "title": "halsmapper.template.treasure-map",
+  "summary": "halsmapper.template.treasure-map.summary",
+  "name": "halsmapper.template.treasure-map.name",
+  "draft": {
+    "scope": "personal", "repeat": "once", "gate": "none", "zone": 1, "band": "standard", "time_limit": 0,
+    "modes": { "easy": true, "medium": true, "hard": false }, "default_mode": "easy",
+    "modes_later": ["hard"],
+    "steps": [
+      { "kind": "route", "from": { "from": "start" },
+        "to": { "from": "site", "site": { "kind": ["chamber", "deadEnd"], "radius": 128, "minDistance": 48,
+                "orSurface": true, "away_from_spawn": 48, "by_mode": { "medium": { "minDistance": 80 } } } },
+        "query": { "outward": "prefer", "checkpoints": 4, "end": "placement" },
+        "checkpoints": true, "light": true, "by_mode": { "medium": { "skip": "true" } } },
+      { "kind": "treasure", "place": { "from": "route" }, "hidden": "open", "chest": "Furniture_Crude_Chest_Small",
+        "reward": "Hledjolf:HalsMapper/treasure-easy",
+        "by_mode": { "medium": { "reward": "Hledjolf:HalsMapper/treasure-medium" } } } ] } }

@@ -36,6 +36,11 @@ public final class DescriberConfig {
     public int spawnerScore = 5;
     /** Facts named after the shape. */
     public int maxFacts = 2;
+    /**
+     * A fact a neighbouring node shares (within one edge) keeps this percentage of its score (V1.1 section 4.1, "Different from
+     * its neighbours": x0.25). 1.0.1: "copper ore and cobwebs" in every chamber of a cave.
+     */
+    public int neighbourSharedPercent = 25;
 
     public static DescriberConfig defaults() {
         return new DescriberConfig();
@@ -76,6 +81,7 @@ public final class DescriberConfig {
             case "furnishingBase": furnishingBase = n; return true;
             case "spawnerScore": spawnerScore = n; return true;
             case "maxFacts": maxFacts = n; return true;
+            case "neighbourSharedPercent": neighbourSharedPercent = n; return true;
             default: return false;
         }
     }

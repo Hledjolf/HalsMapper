@@ -2,8 +2,41 @@
 // core/ and api/ are plain Java compiled for Java 17; adapters/hytale/ is the Hytale plugin on Java 25.
 plugins { base }
 
-val releaseVersion = "1.0.0"
-version = if (hasProperty("releaseBuild")) releaseVersion else "$releaseVersion-dev"
+val releaseVersion = "1.0.1"
+
+// ---- Dev build version (MOD-FOLDER-STANDARD.md 1.28, "Dev builds"), after CommandDeck's and SpellCrafter's.
+// An unreleased build is <releaseVersion>+dev.<commit count>, worked out from git when the build runs; nothing is
+// stored. The commit, whether it's dirty, and the build time go in build.json inside the jar. Outside a git
+// checkout the version is <releaseVersion>+dev.
+// Dirty means uncommitted changes to tracked files under the code (core, api, adapters, workstub, the build
+// scripts, tests); design, comms and notes don't count.
+val isReleaseBuild = hasProperty("releaseBuild")
+fun git(vararg args: String): String? = try {
+    val p = ProcessBuilder("git", *args).directory(rootDir).redirectErrorStream(false).start()
+    val out = p.inputStream.bufferedReader().readText().trim()
+    if (p.waitFor() == 0) out else null
+} catch (e: Exception) { null }
+val devCount = git("rev-list", "--count", "HEAD")
+val devCommit = git("rev-parse", "--short", "HEAD")
+val devDirty = git("status", "--porcelain", "--untracked-files=no", "--", "core", "api", "adapters", "workstub", "tests",
+    "build.gradle.kts", "settings.gradle.kts", "gradle.properties")?.isNotEmpty() ?: false
+version = if (isReleaseBuild) releaseVersion else if (devCount == null) "$releaseVersion+dev" else "$releaseVersion+dev.$devCount"
+fun jsonText(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+// The build record without its tests; markReady adds them to the frozen copy.
+fun buildRecordText(tests: String?) = "{\"version\": ${jsonText(version.toString())}, \"commit\": ${jsonText(devCommit ?: "unknown")}, " +
+    "\"dirty\": $devDirty, \"built\": ${jsonText(java.time.OffsetDateTime.now().withNano(0).toString())}" +
+    (if (tests != null) ", \"tests\": $tests" else "") + "}\n"
+val buildRecord = tasks.register("buildRecord") {
+    description = "Writes build.json (version, commit, dirty, built) for the dev jar."
+    val out = layout.buildDirectory.dir("build-record")
+    inputs.property("version", version.toString())
+    inputs.property("commit", devCommit ?: "unknown")
+    inputs.property("dirty", devDirty)
+    outputs.dir(out)
+    onlyIf { !isReleaseBuild }
+    doLast { out.get().file("build.json").asFile.writeText(buildRecordText(null)) }
+}
+// ---- end of the dev build version block
 
 subprojects {
     version = rootProject.version
@@ -160,7 +193,7 @@ tasks.register("releaseCandidate") {
     val scenarios = (findProperty("scenarios") as String?) ?: "needed"
     val linkcheck = (findProperty("linkcheck") as String?) ?: "needed"
     doFirst {
-        if (v.endsWith("-dev")) throw GradleException("releaseCandidate needs -PreleaseBuild (version $v)")
+        if (v.contains("+dev")) throw GradleException("releaseCandidate needs -PreleaseBuild (version $v)")
         val contract = Regex("String VERSION = \"([^\"]+)\"").find(apiSrc.readText())?.groupValues?.get(1) ?: "?"
         if (!dry && contract.startsWith("0.")) throw GradleException("The places contract is still draft $contract: nothing is released against a draft")
         val dirty = ProcessBuilder("git", "status", "--porcelain", "--", "core", "api", "adapters", "workstub",
@@ -273,3 +306,72 @@ tasks.register<Sync>("exportPublic") {
     val attrs = File(projectDir, ".gitattributes")
     doLast { attrs.copyTo(target.get().file(".gitattributes").asFile, overwrite = true) }
 }
+
+// ---- Ready builds (MOD-FOLDER-STANDARD.md 1.28, "Ready builds"), after CommandDeck's and SpellCrafter's.
+// When check passes on a clean tree, markReady copies the dev jar to playtest/jars/ (its build.json now with the
+// test counts), writes the same record beside it as <jar name>.json, deletes older frozen dev jars (1.39), and sets
+// the playtest status file's third line to "ready: <version>". A dirty build, a release build, or a run whose tests failed or
+// didn't run is never ready: its jar stays in build/mods/ only. Runs after every check (gradlew check, build).
+evaluationDependsOn(":adapters:hytale")
+val readyJar = project(":adapters:hytale").tasks.named<Jar>("jar")
+val markReady = tasks.register("markReady") {
+    group = "verification"
+    description = "Freezes a clean, tested dev jar in playtest/jars/ and writes ready: <version> in the playtest status file."
+    dependsOn(readyJar, buildRecord)
+    onlyIf { !isReleaseBuild }
+    doLast {
+        val testTasks = allprojects.flatMap { it.tasks.withType<Test>().toList() }
+        val notRun = testTasks.filter { !gradle.taskGraph.hasTask(it) }
+        val why = when {
+            devDirty -> "uncommitted changes"
+            devCommit == null -> "not a git checkout"
+            testTasks.isEmpty() -> "no tests"
+            notRun.isNotEmpty() -> "tests didn't run: " + notRun.joinToString(", ") { it.path }
+            else -> null
+        }
+        if (why != null) { logger.lifecycle("markReady: not ready ($why)"); return@doLast }
+        var passed = 0; var failed = 0
+        for (t in testTasks) {
+            val dir = t.reports.junitXml.outputLocation.get().asFile
+            dir.listFiles { f -> f.name.startsWith("TEST-") && f.name.endsWith(".xml") }?.forEach { f ->
+                val head = Regex("<testsuite [^>]*>").find(f.readText())?.value ?: return@forEach
+                fun attr(n: String) = Regex("""\b$n="(\d+)"""").find(head)?.groupValues?.get(1)?.toInt() ?: 0
+                failed += attr("failures") + attr("errors")
+                passed += attr("tests") - attr("failures") - attr("errors") - attr("skipped")
+            }
+        }
+        if (failed > 0 || passed == 0) { logger.lifecycle("markReady: not ready ($passed passed, $failed failed)"); return@doLast }
+        val record = buildRecordText("{\"passed\": $passed, \"failed\": 0}")
+        val jar = readyJar.get().archiveFile.get().asFile
+        val jarsDir = file("playtest/jars").apply { mkdirs() }
+        jarsDir.listFiles { f -> f.name.startsWith("HalsMapper-") && (f.name.endsWith(".jar") || f.name.endsWith(".jar.json")) }
+            ?.forEach { it.delete() }
+        val frozen = File(jarsDir, jar.name)
+        java.util.zip.ZipFile(jar).use { zin ->
+            java.util.zip.ZipOutputStream(frozen.outputStream()).use { zout ->
+                for (e in zin.entries()) {
+                    zout.putNextEntry(java.util.zip.ZipEntry(e.name).apply { time = e.time })
+                    if (e.name == "build.json") zout.write(record.toByteArray()) else zin.getInputStream(e).use { it.copyTo(zout) }
+                    zout.closeEntry()
+                }
+            }
+        }
+        File(jarsDir, jar.name + ".json").writeText(record)
+        val playtest = file("PLAY" + "TEST.md")
+        if (playtest.isFile) {
+            val lines = playtest.readLines().toMutableList()
+            val line = "ready: $version"
+            if (lines.size >= 3 && lines[2].startsWith("ready:")) lines[2] = line else lines.add(minOf(2, lines.size), line)
+            playtest.writeText(lines.joinToString("\n") + "\n")
+        }
+        logger.lifecycle("markReady: $version is ready ($passed tests passed): playtest/jars/${jar.name}")
+    }
+}
+tasks.named("check") { finalizedBy(markReady) }
+gradle.projectsEvaluated {
+    markReady.configure {
+        mustRunAfter(allprojects.flatMap { it.tasks.withType<Test>().toList() })
+        mustRunAfter(subprojects.mapNotNull { it.tasks.findByName("check") })
+    }
+}
+// ---- end of the ready builds block

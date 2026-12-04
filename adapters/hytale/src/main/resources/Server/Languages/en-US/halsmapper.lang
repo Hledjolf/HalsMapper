@@ -1,5 +1,8 @@
-hunt.quest.title = Treasure Hunt
+hunt.quest.title = Treasure Map
 hunt.quest.summary = A chest waits in a cave near where you stand. On Easy, follow the lights to it; on Medium, find it from its coordinates alone.
+template.treasure-map = Treasure Map
+template.treasure-map.summary = A chest in a cave near where the quest starts: on Easy the way is lit, on Medium only its coordinates are given.
+template.treasure-map.name = My Treasure Map
 hunt.mode.easy = Easy
 hunt.mode.medium = Medium
 hunt.mode.hard = Hard

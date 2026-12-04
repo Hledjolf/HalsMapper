@@ -8,7 +8,6 @@ import halsmapper.core.lang.Lang;
 import halsmapper.core.markers.MarkerBook;
 import halsmapper.core.network.NetworkParams;
 import halsmapper.core.places.CaveEntranceSearch;
-import halsmapper.core.places.DescribeHereDescriber;
 import halsmapper.core.places.FinderNearestSearch;
 import halsmapper.core.places.HuntMarkSuggester;
 import halsmapper.core.places.NetworkRouteSearch;
@@ -108,8 +107,14 @@ public final class Mapper {
         // survey on, it answers from the survey's records (V1.1 §2.9).
         places.addSiteSearch(new NetworkSiteSearch(params, new RoomOptions(), networks, surveys));
         places.addSiteSearch(new CaveEntranceSearch());
-        DescribeHereDescriber.Langs langs = player -> lang;
-        places.setSiteDescriber(new NetworkSiteDescriber(networks, langs, (world, x, z) -> new LinkedHashMap<>()));
+        NetworkSiteDescriber.Langs langs = player -> lang;
+        // What's common around a place, from the world's inventory (HM-D070: this was an empty map, so no plain block
+        // could ever be told apart).
+        NetworkSiteDescriber.Regions regions = (world, x, z) -> {
+            WorldState s = world(world);
+            return s == null ? new LinkedHashMap<>() : s.inventory.exposedAround(x, z, NetworkSiteDescriber.REGION_CHUNKS);
+        };
+        places.setSiteDescriber(new NetworkSiteDescriber(networks, langs, regions, surveys));
         places.setPrefabSearch(new PrefabPlacesSearch(new PrefabIndex()));
         // describeRoute (V1.2): shares the network cache with the site search, so a found site routes at once.
         places.setRouteDescriber(new NetworkRouteDescriber(networks, params, langs, (world, x, z) -> new LinkedHashMap<>(), surveys));

@@ -6,6 +6,7 @@ import halsmapper.core.places.PlacesCore;
 import hledjolf.halsmapper.api.Capabilities;
 import hledjolf.halsmapper.api.Fact;
 import hledjolf.halsmapper.api.Handle;
+import hledjolf.halsmapper.api.HuntStarter;
 import hledjolf.halsmapper.api.MarkerInfo;
 import hledjolf.halsmapper.api.MarkerRequest;
 import hledjolf.halsmapper.api.MarkerResult;
@@ -157,7 +158,8 @@ public final class PlacesBridge implements Places {
         return new Capabilities(str(m.get("contract")), str(m.get("version")), Boolean.TRUE.equals(m.get("markers")),
             vague instanceof String ? (String) vague : "false", strings(m.get("sites")), Boolean.TRUE.equals(m.get("prefabs")),
             strings(m.get("describeSite")), strings(m.get("describeRoute")), strings(m.get("nearest")),
-            Boolean.TRUE.equals(m.get("route")), Boolean.TRUE.equals(m.get("marks")));
+            Boolean.TRUE.equals(m.get("route")), Boolean.TRUE.equals(m.get("marks")),
+            Boolean.TRUE.equals(m.get("route.trail")), Boolean.TRUE.equals(m.get("huntStarter")));
     }
 
     static Object siteRef(SiteRef s) {
@@ -238,8 +240,17 @@ public final class PlacesBridge implements Places {
                             Boolean.TRUE.equals(n.get("overland")), num(n.get("distanceFromStart"))));
                     }
                 }
+                // Contract 1.1: the trail, in the world of the route's nodes.
+                String world = nodes.isEmpty() || nodes.get(0).pos() == null ? null : nodes.get(0).pos().world();
+                List<Pos> trail = new ArrayList<>();
+                if (m.get("trail") instanceof List) {
+                    for (Object o : (List<?>) m.get("trail")) {
+                        Map<?, ?> p = (Map<?, ?>) o;
+                        trail.add(new Pos(world, num(p.get("x")), num(p.get("y")), num(p.get("z"))));
+                    }
+                }
                 return new RouteResult(num(m.get("length")), num(m.get("climb")), num(m.get("drop")), nodes,
-                    Boolean.TRUE.equals(m.get("retraces")));
+                    Boolean.TRUE.equals(m.get("retraces")), trail);
             }
             case SITE_TEXT: {
                 Map<?, ?> m = (Map<?, ?>) r;
@@ -385,6 +396,20 @@ public final class PlacesBridge implements Places {
             Progress progress = st == PollStatus.PENDING && a.progressDone >= 0 ? new Progress(a.progressDone, a.progressTotal) : null;
             return new PollResult(st, result, a.reason, a.field, progress, st == PollStatus.NONE ? a.why : null,
                 st == PollStatus.NONE ? a.surveyed : -1);
+        }
+    }
+
+    @Override
+    public boolean registerHuntStarter(HuntStarter starter) {
+        synchronized (lock) {
+            return core.huntStarter.register(places.modId, starter);
+        }
+    }
+
+    @Override
+    public void unregisterHuntStarter(HuntStarter starter) {
+        synchronized (lock) {
+            core.huntStarter.unregister(starter);
         }
     }
 

@@ -26,20 +26,20 @@ import java.util.Map;
 public final class NetworkRouteDescriber implements Searches.RouteDescriber {
     private final NetworkSiteSearch.Cache cache;
     private final NetworkParams params;
-    private final DescribeHereDescriber.Langs langs;
-    private final DescribeHereDescriber.Regions regions;
+    private final NetworkSiteDescriber.Langs langs;
+    private final NetworkSiteDescriber.Regions regions;
 
     private final Surveys surveys;
 
     /** {@code langs} must load the {@code site} and {@code directions} areas. */
-    public NetworkRouteDescriber(NetworkSiteSearch.Cache cache, NetworkParams params, DescribeHereDescriber.Langs langs,
-                                 DescribeHereDescriber.Regions regions) {
+    public NetworkRouteDescriber(NetworkSiteSearch.Cache cache, NetworkParams params, NetworkSiteDescriber.Langs langs,
+                                 NetworkSiteDescriber.Regions regions) {
         this(cache, params, langs, regions, null);
     }
 
     /** With the survey: the graph around both ends comes from the survey's records (V1.1 §2.9). */
-    public NetworkRouteDescriber(NetworkSiteSearch.Cache cache, NetworkParams params, DescribeHereDescriber.Langs langs,
-                                 DescribeHereDescriber.Regions regions, Surveys surveys) {
+    public NetworkRouteDescriber(NetworkSiteSearch.Cache cache, NetworkParams params, NetworkSiteDescriber.Langs langs,
+                                 NetworkSiteDescriber.Regions regions, Surveys surveys) {
         this.cache = cache;
         this.params = params;
         this.langs = langs;
@@ -80,6 +80,7 @@ public final class NetworkRouteDescriber implements Searches.RouteDescriber {
                 o.style = style;
                 o.seed = String.join("|", r.nodes);
                 SiteContext ctx = new SiteContext();
+                ctx.network = net;
                 if (regions != null) {
                     Map<String, Integer> reg = regions.exposedAround(from.world, to.x, to.z);
                     if (reg != null) ctx.region.putAll(reg);

@@ -10,10 +10,10 @@ Most of it is an **operator's and Creative player's tool**. Survival players mee
 
 - **Finders.** `/hm find ore copper` lists the nearest copper, by distance and direction, from your own level outward. Also any block (`stone`), fluids, live mobs, spawners and prefabs (ruins, mineshafts, camps). Add `mark` to put the results on your map.
 - **The cave network.** In the background, Hal's Mapper surveys the land around players: every chamber, tunnel, dead end and cave mouth, and how they join. Nothing to set up, and a world's survey is kept between restarts.
-- **Routes through caves.** `/hm route to <x y z or marker>` finds a way on foot from where you stand to the place you name, through the caves the survey has mapped, and tells you how far it is and how much climbing it takes. `/hm route show` marks the way on your map.
+- **Routes on foot.** `/hm route to <x y z or marker>` finds a way on foot from where you stand to the place you name, through the caves the survey has mapped, or over open ground when both places are on the surface and no cave joins them. It tells you how far it is and how much climbing it takes. `/hm route show` marks the way on your map.
 - **Describe here.** `/hm describe` tells you about the space you're standing in: a large, low chamber, a narrow tunnel, and what's in it.
-- **A Treasure Hunt quest** (with the Quest Generator). Hal's Mapper picks a cave site 48 to 96 blocks away and a route into it, and the chest of treasure waits at the end. It's offered in every player's Quest Log, and an operator can start it for anyone with `/hm hunt`:
-  - **Easy:** checkpoints to follow, each marked on the map;
+- **A Treasure Map quest** (with the Quest Generator). Hal's Mapper picks a cave site 48 to 96 blocks away and a route into it, and the chest of treasure waits at the end. It's offered in every player's Quest Log, and an operator can start it for anyone with `/hm treasure`:
+  - **Easy:** checkpoints to follow, each marked on the map. With the Quest Generator 1.0.1 or later, the way to each one is lit as well;
   - **Medium:** just the chest's coordinates. Finding the way is up to you.
 
   With Generous Operator too, the treasure is inside the chest. In a new world, or where there's no cave near, the chest is hidden out in the open instead.
@@ -27,7 +27,7 @@ Most of it is an **operator's and Creative player's tool**. Survival players mee
 2. Put the Hal's Mapper jar in your server's `mods` folder (singleplayer: `%APPDATA%\Hytale\UserData\Mods\`).
 3. Start the server and type `/hm`. The survey starts on its own around players.
 
-**Optional:** the Quest Generator (for the Treasure Hunt quest) and Generous Operator (treasure inside the quest's chest).
+**Optional:** the Quest Generator (for the Treasure Map quest) and Generous Operator (treasure inside the quest's chest).
 
 ## Commands and permissions
 
@@ -35,11 +35,11 @@ Most of it is an **operator's and Creative player's tool**. Survival players mee
 | --- | --- |
 | `/hm` | Lists the commands you can use |
 | `/hm find <ore, stone, fluid, mob, spawner, prefab> <what or any>` | The nearest matches. Options: `radius`, `up`, `down`, `exposed` or `all`, `mark` |
-| `/hm route to <x y z or marker>` | A way on foot through the caves, from where you stand; `/hm route show` marks it on your map |
+| `/hm route to <x y z or marker>` | A way on foot, through the caves or over open ground, from where you stand; `/hm route show` marks it on your map |
 | `/hm describe` | Describes the space you're standing in |
 | `/hm mark add <label>`, `list`, `remove`, `share` | Your map markers |
 | `/hm changes [radius]` | What players have changed nearby since the world was made |
-| `/hm hunt [player] [easy or medium]` | Starts the Treasure Hunt quest for you or a player (needs the Quest Generator) |
+| `/hm treasure [player] [easy or medium]` | Starts the Treasure Map quest for you or a player (needs the Quest Generator); `/hm hunt` does the same |
 | `/hm scan status` | How far the survey has got |
 | `/hm network export <radius>` | The cave network as a graph file |
 
@@ -68,7 +68,7 @@ Every call is asynchronous and never blocks the game. Without Hal's Mapper insta
 
 ## Coming next
 
-Hard treasure hunts (words only, with landmarks you have to recognise), landmarks named by other mods, and treasure maps drawn in the game.
+Hard Treasure Maps (words only, with landmarks you have to recognise), landmarks named by other mods, and treasure maps drawn in the game.
 
 ## License
 

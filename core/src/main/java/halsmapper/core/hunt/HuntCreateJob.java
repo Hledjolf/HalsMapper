@@ -380,7 +380,7 @@ public final class HuntCreateJob implements Stepper {
     /** A mark in words: {@code hunt.mark.<key>} from the language files, else "the " and the block's name. */
     private String markName(String key) {
         if (lang.has("directions.hunt.mark." + key)) return lang.get("directions.hunt.mark." + key);
-        return "the " + halsmapper.core.find.Names.block(src.blocks(), key).toLowerCase(java.util.Locale.ROOT);
+        return "the " + halsmapper.core.find.Names.spoken(src.blocks(), key);
     }
 
     /** Easy's lights: a point at most this many blocks after the last, along the route (2026-11-15). */

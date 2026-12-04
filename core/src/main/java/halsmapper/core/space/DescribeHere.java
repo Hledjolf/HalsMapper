@@ -2,8 +2,13 @@ package halsmapper.core.space;
 
 import halsmapper.core.blocks.BlockClass;
 import halsmapper.core.blocks.BlockInfo;
+import halsmapper.core.describe.Fact;
+import halsmapper.core.describe.SiteContext;
+import halsmapper.core.describe.SiteDescriber;
 import halsmapper.core.geom.Pos;
 import halsmapper.core.lang.Lang;
+import halsmapper.core.network.Node;
+import halsmapper.core.network.NodeType;
 import halsmapper.core.world.WorldView;
 
 import java.util.ArrayList;
@@ -12,25 +17,12 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * "Describe here" (V1.0 §7): describes the open space at a position in one sentence, from the flood fill, by the
- * salience rules of V1.1 §4.1 (a first cut). Deterministic: ties break by key.
+ * "Describe here" (V1.0 §7): describes the open space at a position in one sentence, from a flood fill, for ground
+ * the survey hasn't reached. What it mentions is decided by {@link SiteDescriber}, as for a surveyed place.
  *
  * <p>Styles: {@code detailed} (shape plus up to two facts) and {@code terse} (shape only).
  */
 public final class DescribeHere {
-    /** One thing the text mentions (contract §6 {@code facts}). */
-    public static final class Fact {
-        public final String kind;
-        public final String key;
-        final double score;
-
-        Fact(String kind, String key, double score) {
-            this.kind = kind;
-            this.key = key;
-            this.score = score;
-        }
-    }
-
     public static final class Description {
         public final String text;
         public final String shape;
@@ -56,19 +48,20 @@ public final class DescribeHere {
         WorldView v = heights.view();
         Pos start = at;
         if (!v.isOpen(start.x, start.y, start.z)) start = at.offset(0, 1, 0);
-        FloodFill.Result fill = FloodFill.fill(heights, start, new FloodFill.Options());
+        // Under cover, the fill stops at the open sky: from just inside a cave mouth it ran out and called the place
+        // open ground (1.0.1 playtest: under a dirt layer, described as if standing on top of it).
+        boolean sky = heights.outside(start.x, start.y, start.z);
+        FloodFill.Options opt = new FloodFill.Options();
+        if (!sky) opt.filter((x, y, z) -> !heights.outside(x, y, z));
+        FloodFill.Result fill = FloodFill.fill(heights, start, opt);
         if (fill.size() == 0) return null;
         SpaceFacts sf = SpaceFacts.of(v, fill);
 
         int n = fill.size();
         String size = fill.truncated ? "huge" : n < 60 ? "small" : n < 600 ? "medium" : "large";
 
-        int outside = 0;
-        for (Pos c : fill.cells) {
-            if (heights.outside(c.x, c.y, c.z)) outside++;
-        }
         String shape;
-        if (outside * 10 >= n * 3) {
+        if (sky) {
             shape = "outdoors";
         } else {
             int lx = fill.bounds.sizeX(), lz = fill.bounds.sizeZ();
@@ -96,7 +89,7 @@ public final class DescribeHere {
         }
 
         List<Fact> facts = new ArrayList<>();
-        if (!"terse".equals(style)) facts = salient(v, sf, region);
+        if (!"terse".equals(style)) facts = salient(v, sf, region, lang, start);
 
         StringBuilder adj = new StringBuilder();
         if (!size.equals("medium")) adj.append(lang.get("describe.size." + size));
@@ -108,9 +101,9 @@ public final class DescribeHere {
         String lead = adj.length() == 0 ? shapeWords : adj + " " + shapeWords;
         List<String> parts = new ArrayList<>();
         for (Fact f : facts) {
-            if (f.kind.equals("fluid")) {
+            if (f.kind == Fact.Kind.POOL) {
                 parts.add(lang.get("describe.fact.fluid", "fluid", fluidName(f.key)));
-            } else if (f.kind.equals("clutter")) {
+            } else if (f.kind == Fact.Kind.FURNISHING || clutter(v, f.key)) {
                 parts.add(lang.get("describe.fact.clutter", "block", blockName(v, f.key)));
             } else {
                 parts.add(lang.get("describe.fact.block", "block", blockName(v, f.key)));
@@ -122,62 +115,36 @@ public final class DescribeHere {
         text = Lang.capitalize(text);
 
         List<Fact> all = new ArrayList<>();
-        all.add(new Fact("shape", shape, 0));
+        all.add(new Fact(Fact.Kind.SHAPE, shape, 1, 0, null));
         all.addAll(facts);
         return new Description(text, shape, all, n);
     }
 
-    /** The top two facts by V1.1 §4.1's scores (shape is always mentioned and isn't counted here). */
-    static List<Fact> salient(WorldView v, SpaceFacts sf, Map<String, Integer> region) {
-        List<Fact> cands = new ArrayList<>();
-        long regionTotal = 0;
-        for (Integer c : region.values()) regionTotal += c;
-        for (Map.Entry<String, Integer> e : sf.exposed.entrySet()) {
-            int c = e.getValue();
-            if (c < 6) continue;
-            BlockInfo b = v.blocks().byKey(e.getKey());
-            BlockClass cls = b == null ? BlockClass.OTHER : b.cls;
-            double ratio;
-            Integer rc = region.get(e.getKey());
-            if (regionTotal == 0 || sf.exposedTotal == 0) ratio = cls == BlockClass.ORE ? 3 : 1;
-            else if (rc == null || rc == 0) ratio = 10;
-            else ratio = ((double) c / sf.exposedTotal) / ((double) rc / regionTotal);
-            if (cls == BlockClass.ORE) ratio = Math.max(ratio, 3);
-            if (ratio < 3) continue;
-            double mult = cls == BlockClass.ORE || cls == BlockClass.LIGHT || cls == BlockClass.CONTAINER ? 2 : 1;
-            boolean clutterish = cls == BlockClass.CLUTTER || cls == BlockClass.CONTAINER || cls == BlockClass.LIGHT;
-            cands.add(new Fact(clutterish ? "clutter" : "block", e.getKey(), Math.min(ratio, 10) * mult));
-        }
-        for (Map.Entry<String, Integer> e : sf.fluids.entrySet()) {
-            if (e.getValue() < 4) continue;
-            double s = e.getKey().toLowerCase(Locale.ROOT).indexOf("lava") >= 0 ? 15 : 5;
-            cands.add(new Fact("fluid", e.getKey(), s));
-        }
+    /**
+     * The facts to mention, by the site describer's rules (V1.1 §4.1): the filled space stands in for a node. Loose
+     * blocks count from two up, and only clutter, lights and containers.
+     */
+    private static List<Fact> salient(WorldView v, SpaceFacts sf, Map<String, Integer> region, Lang lang, Pos at) {
+        Node n = new Node("here", NodeType.CHAMBER, at);
+        n.exposed.putAll(sf.exposed);
+        n.fluids.putAll(sf.fluids);
         for (Map.Entry<String, Integer> e : sf.contents.entrySet()) {
-            if (e.getValue() < 2) continue;
-            BlockInfo b = v.blocks().byKey(e.getKey());
-            if (b == null) continue;
-            if (b.cls == BlockClass.CLUTTER || b.cls == BlockClass.LIGHT || b.cls == BlockClass.CONTAINER) {
-                cands.add(new Fact("clutter", e.getKey(), b.cls == BlockClass.CLUTTER ? 4 : 8));
-            }
+            if (e.getValue() >= 2 && clutter(v, e.getKey())) n.furnishings.put(e.getKey(), e.getValue());
         }
-        // Highest score first, then key order; one fact per key.
-        cands.sort((a, b) -> a.score != b.score ? Double.compare(b.score, a.score) : a.key.compareTo(b.key));
-        List<Fact> out = new ArrayList<>();
-        for (Fact f : cands) {
-            boolean dup = false;
-            for (Fact o : out) dup |= o.key.equals(f.key);
-            if (!dup) out.add(f);
-            if (out.size() == 2) break;
-        }
-        return out;
+        SiteContext ctx = new SiteContext();
+        ctx.region.putAll(region);
+        ctx.oresWithoutRegion = true;
+        return new SiteDescriber(lang, v.blocks()).top(n, ctx);
+    }
+
+    private static boolean clutter(WorldView v, String key) {
+        BlockInfo b = v.blocks().byKey(key);
+        return b != null && (b.cls == BlockClass.CLUTTER || b.cls == BlockClass.LIGHT || b.cls == BlockClass.CONTAINER);
     }
 
     /** A block's display name for the middle of a sentence: lower case, underscores as spaces. */
     public static String blockName(WorldView v, String key) {
-        BlockInfo b = v.blocks().byKey(key);
-        String name = b == null ? key : b.displayName;
-        return name.replace('_', ' ').toLowerCase(Locale.ROOT);
+        return halsmapper.core.find.Names.spoken(v.blocks(), key);
     }
 
     public static String fluidName(String key) {

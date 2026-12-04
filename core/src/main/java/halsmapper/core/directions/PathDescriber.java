@@ -94,6 +94,7 @@ public final class PathDescriber {
     /** Directions for a route (may be null for overland only), from its start or from the player's position. */
     public Directions describe(Network net, Route route, Options o) {
         SiteContext ctx = o.ctx == null ? new SiteContext() : o.ctx;
+        if (ctx.network == null) ctx.network = net;
         List<Frag> frags = new ArrayList<>();
         int from = 0;
         if (route != null && Directions.FROM_HERE.equals(o.perspective) && o.here != null) {

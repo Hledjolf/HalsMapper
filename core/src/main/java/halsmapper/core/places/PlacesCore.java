@@ -22,7 +22,7 @@ import java.util.Map;
  */
 public final class PlacesCore {
     public static final String CONTRACT = "halsmapper.places";
-    public static final String VERSION = "1.0";
+    public static final String VERSION = "1.1";
     /** A handle with no progress for this long times out. */
     public static final long HANDLE_LIMIT_MS = 30000;
     /** A progressing handle may run this long in all. */
@@ -145,6 +145,9 @@ public final class PlacesCore {
         m.put("prefabs", prefabSearch != null);
         m.put("nearest", nearestSearch == null ? new ArrayList<Object>() : new ArrayList<Object>(nearestSearch.kinds()));
         m.put("route", routeSearch != null);
+        // Contract 1.1 (HM-D062): findRoute's answers carry trail; the registerHuntStarter slot exists.
+        m.put("route.trail", routeSearch != null);
+        m.put("huntStarter", Boolean.TRUE);
         m.put("marks", markSuggester != null);
         m.put("describeSite", siteDescriber == null ? new ArrayList<Object>() : new ArrayList<Object>(siteDescriber.styles()));
         m.put("describeRoute", routeDescriber == null ? new ArrayList<Object>() : new ArrayList<Object>(routeDescriber.styles()));
@@ -174,6 +177,9 @@ public final class PlacesCore {
      * contract §1.2, "logged by Hal's Mapper too"). The adapter points it at the server log.
      */
     public java.util.function.Consumer<String> log = line -> { };
+
+    /** The {@code registerHuntStarter} slot (contract 1.1, section 6c); the adapter keeps the API's starter in it. */
+    public final StarterSlot<Object> huntStarter = new StarterSlot<>(line -> log.accept(line));
 
     private void logIfEmpty(Entry e, String why) {
         Answer a = e.answer;
@@ -341,6 +347,13 @@ public final class PlacesCore {
             String w = e.job.why();
             if (empty && e.answer.surveyed >= 0) w = (w == null ? "" : w + "; ") + e.answer.surveyed + "% of the area surveyed";
             logIfEmpty(e, w);
+            if (!empty && e.job.said() != null) {
+                try {
+                    log.accept(e.what + ": " + e.job.said());
+                } catch (RuntimeException x) {
+                    // A log that throws must never change an answer.
+                }
+            }
             return Status.DONE;
         }
 

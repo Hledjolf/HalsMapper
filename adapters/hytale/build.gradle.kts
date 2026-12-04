@@ -27,16 +27,25 @@ tasks.named<ProcessResources>("processResources") {
 val pluginJar = tasks.named<Jar>("jar") {
     archiveBaseName.set("HalsMapper")
     destinationDirectory.set(rootProject.layout.buildDirectory.dir("mods"))
+    // Dev jars are named by commit count (1.0.1+dev.65): clear the older ones (and any release-version jar), so a
+    // headless run loads one Hal's Mapper.
+    doFirst {
+        destinationDirectory.get().asFile.listFiles { f -> f.name.startsWith("HalsMapper-") && f.name.endsWith(".jar") }
+            ?.forEach { it.delete() }
+    }
+    // The dev build's record (build.json: version, commit, dirty, built; MOD-FOLDER-STANDARD.md, "Dev builds").
+    // Never in a release: the skipped task's last output would go in, a dev build's record.
+    if (rootProject.version.toString().contains("+dev")) from(rootProject.tasks.named("buildRecord"))
     from(project(":core").extensions.getByType<SourceSetContainer>()["main"].output)
     from(project(":api").extensions.getByType<SourceSetContainer>()["main"].output)
     if (rootProject.file("LICENSE").exists()) from(rootProject.file("LICENSE"))
 }
 
 // Playtest plans (tests/playtest/*.md, private) go into the dev jar under playtest/, where PlaytestGamified finds
-// them (MOD-FOLDER-STANDARD.md, "Playtesting"). Only in a -dev version, and not with -PnoPlaytest (a
+// them (MOD-FOLDER-STANDARD.md, "Playtesting"). Only in a +dev version, and not with -PnoPlaytest (a
 // release-style check of the jar). A release version never carries them: checkJarContents then refuses playtest/.
 val playtestPlans = rootProject.file("tests/playtest")
-val withPlaytest = rootProject.version.toString().endsWith("-dev") && !rootProject.hasProperty("noPlaytest")
+val withPlaytest = rootProject.version.toString().contains("+dev") && !rootProject.hasProperty("noPlaytest")
 if (withPlaytest && playtestPlans.isDirectory) {
     pluginJar.configure {
         inputs.dir(playtestPlans)
@@ -49,13 +58,14 @@ if (withPlaytest && playtestPlans.isDirectory) {
 
 // checkJarContents: the plugin jar holds only Hal's Mapper's own classes (halsmapper.*, hledjolf.halsmapper.*),
 // its resources and the manifest. Never Hytale classes, never CommandDeck's work API (CommandDeck provides it),
-// never tests or sources; playtest plans only in a -dev version (above).
+// never tests or sources; playtest plans only in a +dev version (above); build.json only in a +dev version.
 val checkJarContents = tasks.register("checkJarContents") {
     group = "verification"
     description = "Fails if the plugin jar holds anything but Hal's Mapper's classes, resources and manifest."
     dependsOn(pluginJar)
     val jarFile = pluginJar.flatMap { it.archiveFile }
     inputs.file(jarFile)
+    val rootVersion = rootProject.version.toString()
     doLast {
         val allowed = listOf(
             Regex("""META-INF/(MANIFEST\.MF)?"""),
@@ -70,8 +80,11 @@ val checkJarContents = tasks.register("checkJarContents") {
             Regex("""Server/(Languages/([A-Za-z-]+/(halsmapper\.lang)?)?)?"""),
             // The Treasure Hunt quest for QuestGenerator, and its kit for Generous Operator (V1.2 §2.8).
             Regex("""questgenerator/([a-z0-9-]+\.json)?"""),
+            // QuestGenerator 1.0.1's template for the Treasure Map (QG-D102).
+            Regex("""questgenerator/templates/([a-z0-9-]+\.json)?"""),
             Regex("""generousoperator/(catalog\.json)?"""),
-        ) + (if (withPlaytest) listOf(Regex("""playtest/([a-z0-9][a-z0-9-]*\.md)?""")) else emptyList())
+        ) + (if (withPlaytest) listOf(Regex("""playtest/([a-z0-9][a-z0-9-]*\.md)?""")) else emptyList()) +
+            (if (rootVersion.contains("+dev")) listOf(Regex("""build\.json""")) else emptyList())
         val bad = mutableListOf<String>()
         ZipFile(jarFile.get().asFile).use { z ->
             for (e in z.entries()) {

@@ -157,6 +157,22 @@ public final class Inventory {
         changedRegions.add(regionKey(regionOf(cx), regionOf(cz)));
     }
 
+    /** Exposed blocks by key over the chunks within {@code radius} chunks of a block position: what's common there. */
+    public Map<String, Integer> exposedAround(int x, int z, int radius) {
+        int cx = Math.floorDiv(x, size), cz = Math.floorDiv(z, size);
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (int dz = -radius; dz <= radius; dz++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                ChunkRecord r = record(cx + dx, cz + dz);
+                if (r == null) continue;
+                for (SectionSummary s : r.sections.values()) {
+                    for (Map.Entry<String, Integer> e : s.exposed.entrySet()) out.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+            }
+        }
+        return out;
+    }
+
     public long estimatedBytes() {
         return bytes;
     }

@@ -145,6 +145,9 @@ public final class NetworkRouteSearch implements Searches.RouteSearch {
                 out.put("climb", climb);
                 out.put("drop", drop);
                 out.put("nodes", nodes);
+                // Contract 1.1: the trail over the ground, a light at most every 6 blocks (HM-D062).
+                Grounding.Ground g = ground(world, from.world, new halsmapper.core.world.WorldView(world), surveys);
+                out.put("trail", trailJson(halsmapper.core.path.Trail.along(groundedLine(a, b, g))));
                 result = out;
                 return Status.DONE;
             }
@@ -339,6 +342,48 @@ public final class NetworkRouteSearch implements Searches.RouteSearch {
         out.put("climb", (long) r.climb);
         out.put("drop", (long) r.drop);
         out.put("nodes", nodes);
+        // Contract 1.1 (HM-D062): the trail, from `from` to the last node, over the walk to the cave and then along
+        // the route's own path.
+        List<halsmapper.core.geom.Pos> path = new ArrayList<>();
+        if (overland > 0) path.addAll(groundedLine(from.pos(), first, ground));
+        else path.add(from.pos());
+        path.add(first);
+        path.addAll(r.polyline);
+        halsmapper.core.geom.Pos end = placement != null ? placement : RouteShape.spot(net.node(r.nodes.get(r.nodes.size() - 1)));
+        path.add(end);
+        out.put("trail", trailJson(halsmapper.core.path.Trail.along(path)));
+        return out;
+    }
+
+    /**
+     * The straight line from {@code a} to {@code b} a block at a time, each point standing on the ground where it's
+     * known ({@code ground} may be null: then at the line's own height). The ends are as given.
+     */
+    static List<halsmapper.core.geom.Pos> groundedLine(halsmapper.core.geom.Pos a, halsmapper.core.geom.Pos b, Grounding.Ground ground) {
+        List<halsmapper.core.geom.Pos> line = RouteShape.densify(List.of(a, b), 1);
+        if (ground == null) return line;
+        List<halsmapper.core.geom.Pos> out = new ArrayList<>();
+        for (int i = 0; i < line.size(); i++) {
+            halsmapper.core.geom.Pos p = line.get(i);
+            if (i > 0 && i < line.size() - 1) {
+                int g = ground.ground(p.x, p.z);
+                if (g != halsmapper.core.world.Heightmap.NONE && g != halsmapper.core.world.Heightmap.UNKNOWN) p = new halsmapper.core.geom.Pos(p.x, g + 1, p.z);
+            }
+            out.add(p);
+        }
+        return out;
+    }
+
+    /** Trail points as the contract's {@code { x, y, z }}. */
+    static List<Object> trailJson(List<halsmapper.core.geom.Pos> trail) {
+        List<Object> out = new ArrayList<>();
+        for (halsmapper.core.geom.Pos p : trail) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("x", (long) p.x);
+            m.put("y", (long) p.y);
+            m.put("z", (long) p.z);
+            out.add(m);
+        }
         return out;
     }
 

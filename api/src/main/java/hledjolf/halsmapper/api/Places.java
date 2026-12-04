@@ -14,7 +14,7 @@ import java.util.UUID;
  */
 public interface Places {
     String CONTRACT = "halsmapper.places";
-    String VERSION = "1.0";
+    String VERSION = "1.1";
 
     Capabilities capabilities();
 
@@ -68,4 +68,17 @@ public interface Places {
     PollResult poll(Handle handle);
 
     void cancel(Handle handle);
+
+    /**
+     * Contract 1.1, section 6c: offers {@code starter} for {@code /hm hunt} and {@code /hm treasure}. One starter; the
+     * first to register wins. True: it's the registered one (now, or already). False: another mod's holds the slot
+     * (Hal's Mapper logs both), or this install has no slot ({@link Capabilities#huntStarter()} false). Call
+     * {@link #unregisterHuntStarter} in your mod's shutdown.
+     */
+    default boolean registerHuntStarter(HuntStarter starter) {
+        return false;
+    }
+
+    /** Frees the slot when {@code starter} is the registered one; otherwise nothing. Contract 1.1. */
+    default void unregisterHuntStarter(HuntStarter starter) {}
 }

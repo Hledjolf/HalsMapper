@@ -6,16 +6,30 @@ import java.util.List;
  * What this install can do (contract §1.1). {@code markersVague}: {@code circle}, {@code offsetPin} or
  * {@code false}. {@code sites}: the {@code findSites} kinds answered now. {@code nearest}: the {@code findNearest}
  * kinds answered now. {@code route}: {@code findRoute} answers. {@code marks}: {@code suggestMark} answers. Empty
- * lists mean notAvailable.
+ * lists mean notAvailable. From 1.1: {@code routeTrail} ({@code route.trail}): {@code findRoute}'s answers carry
+ * {@link RouteResult#trail()}; {@code huntStarter}: the {@link Places#registerHuntStarter} slot exists. Both false
+ * from a 1.0 install.
  */
 public record Capabilities(String contract, String version, boolean markers, String markersVague, List<String> sites,
                            boolean prefabs, List<String> describeSite, List<String> describeRoute,
-                           List<String> nearest, boolean route, boolean marks) {
+                           List<String> nearest, boolean route, boolean marks, boolean routeTrail, boolean huntStarter) {
     public Capabilities {
         sites = List.copyOf(sites);
         describeSite = List.copyOf(describeSite);
         describeRoute = List.copyOf(describeRoute);
         nearest = List.copyOf(nearest);
+    }
+
+    /** The same as {@link #routeTrail()}, under the name QuestGenerator 1.0.1 looks for (QG-D102). */
+    public boolean trail() {
+        return routeTrail;
+    }
+
+    /** As in 1.0: no {@code route.trail}, no {@code huntStarter}. */
+    public Capabilities(String contract, String version, boolean markers, String markersVague, List<String> sites,
+                        boolean prefabs, List<String> describeSite, List<String> describeRoute,
+                        List<String> nearest, boolean route, boolean marks) {
+        this(contract, version, markers, markersVague, sites, prefabs, describeSite, describeRoute, nearest, route, marks, false, false);
     }
 
     /** As before draft 0.4: no {@code findNearest}, {@code findRoute} or {@code suggestMark}. */

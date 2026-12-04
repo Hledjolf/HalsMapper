@@ -77,6 +77,17 @@ public final class NetworkSiteSearch implements Searches.SiteSearch {
             }
             return null;
         }
+
+        /** The cached network holding a node, newest first; null when none does. */
+        public Network networkOf(String id) {
+            if (id == null) return null;
+            for (java.util.ArrayDeque<Network> d : byWorld.values()) {
+                for (Network n : d) {
+                    if (n.node(id) != null) return n;
+                }
+            }
+            return null;
+        }
     }
 
     private final NetworkParams params;

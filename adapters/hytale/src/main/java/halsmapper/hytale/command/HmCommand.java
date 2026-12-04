@@ -174,6 +174,8 @@ public final class HmCommand extends AbstractAsyncCommand {
 
     void handle(Mapper m, Caller c, List<String> words) {
         String sub = words.isEmpty() ? "help" : words.get(0).toLowerCase(Locale.ROOT);
+        // 1.0.1 (HM-D059): the quest is the "Treasure Map", so /hm treasure; /hm hunt stays as the same command.
+        if (sub.equals("treasure")) sub = "hunt";
         if (!sub.equals("help") && !allowed(m, c, sub)) {
             c.tell("cmd.notHere", "sub", sub);
             return;
@@ -234,8 +236,7 @@ public final class HmCommand extends AbstractAsyncCommand {
                         target = p;
                     }
                 }
-                // 1.0 ships Easy only (V1.2 §2.6, HM-D031): Medium and Hard are shown, greyed, and run only with
-                // --test for development.
+                // Hard is shown, greyed, and runs only with --test for development (V1.2 §2.6, HM-D031).
                 if (mode == HuntMode.HARD && !test) {
                     c.tell("cmd.hunt.future", "mode", mode.id());
                     return;
@@ -244,6 +245,8 @@ public final class HmCommand extends AbstractAsyncCommand {
                 // /hm hunt starts it, as an operator would with /quest start; without the Quest Generator it says so.
                 // The standalone hunt stays for development only (--test).
                 if (!test) {
+                    // Contract 1.1, section 6c (HM-D062): a registered hunt starter goes first.
+                    if (startByStarter(m, c, target, mode == HuntMode.MEDIUM ? "medium" : "easy")) return;
                     if (!questGeneratorLoaded()) {
                         c.tell("cmd.hunt.needsQuestGenerator");
                         return;
@@ -316,6 +319,61 @@ public final class HmCommand extends AbstractAsyncCommand {
 
     /** The Treasure Hunt quest, shipped in this jar for the Quest Generator. */
     public static final String TREASURE_HUNT_QUEST = "Hledjolf:HalsMapper/treasure-hunt";
+
+    /** A starter that takes longer than this counts as not started (contract 1.1, section 6c). */
+    static final long STARTER_LIMIT_MS = 1000;
+
+    /**
+     * Starts the Treasure Map through the registered hunt starter (contract 1.1, section 6c). False when there's none,
+     * so the caller falls back to QuestGenerator's {@code quest start}. A starter whose mod Hytale reports as no
+     * longer enabled is dropped first. One that throws or takes over a second counts as not started, and stays.
+     */
+    private boolean startByStarter(Mapper m, Caller c, PlayerRef target, String mode) {
+        hledjolf.halsmapper.api.HuntStarter s;
+        String owner;
+        synchronized (m.lock) {
+            String o = m.places.huntStarter.owner();
+            if (o != null && !pluginEnabled(o)) m.places.huntStarter.dropOwner(o);
+            Object held = m.places.huntStarter.get();
+            s = held instanceof hledjolf.halsmapper.api.HuntStarter ? (hledjolf.halsmapper.api.HuntStarter) held : null;
+            owner = m.places.huntStarter.owner();
+        }
+        if (s == null) return false;
+        long t0 = System.nanoTime();
+        hledjolf.halsmapper.api.StartResult r;
+        try {
+            r = s.startHunt(target.getUuid().toString(), mode);
+        } catch (RuntimeException | LinkageError e) {
+            m.places.log.accept("the hunt starter from " + owner + " threw " + e);
+            c.tell("cmd.hunt.starterFailed");
+            return true;
+        }
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        if (ms > STARTER_LIMIT_MS) {
+            m.places.log.accept("the hunt starter from " + owner + " took " + ms + " ms, over " + STARTER_LIMIT_MS);
+            c.tell("cmd.hunt.starterFailed");
+            return true;
+        }
+        if (r == null || !r.started()) {
+            if (r != null && r.message() != null && !r.message().isEmpty()) c.say(r.message());
+            else c.tell("cmd.hunt.starterFailed");
+            return true;
+        }
+        if (r.message() != null && !r.message().isEmpty()) c.say(r.message());
+        else c.tell("cmd.hunt.started", "player", target.getUsername());
+        return true;
+    }
+
+    /** False when Hytale reports the plugin {@code id} ("Group:Name") loaded but not enabled; true when it can't tell. */
+    static boolean pluginEnabled(String id) {
+        try {
+            com.hypixel.hytale.server.core.plugin.PluginBase p = com.hypixel.hytale.server.core.plugin.PluginManager.get()
+                .getPlugin(com.hypixel.hytale.common.plugin.PluginIdentifier.fromString(id));
+            return p == null || p.isEnabled();
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
 
     /** True when the Quest Generator is installed and enabled. */
     public static boolean questGeneratorLoaded() {
@@ -826,11 +884,32 @@ public final class HmCommand extends AbstractAsyncCommand {
                 lastRouteNet = net;
             }
             if (r == null) {
-                c.tell("cmd.route.none");
+                overlandRoute(m, c, ws, from, to);
                 return;
             }
             c.tell("cmd.route.found", "length", r.length, "places", r.nodes.size(), "climb", r.climb, "drop", r.drop,
                 "provisional", r.provisional ? c.lang.get("cmd.route.provisional") : "");
+        });
+    }
+
+    /** No way through the caves: over open ground, when both ends are at the surface (1.0.1, HM-D061 item 3). */
+    private void overlandRoute(Mapper m, Caller c, WorldState ws, Pos from, Pos to) {
+        halsmapper.core.directions.OverlandRoute job;
+        synchronized (m.lock) {
+            job = new halsmapper.core.directions.OverlandRoute(ws.surface(), from, to);
+        }
+        submit(m, c, "route", WorkRunner.Priority.INTERACTIVE, job, () -> {
+            Route r = job.route();
+            if (r == null) {
+                c.tell("cmd.route.none");
+                return;
+            }
+            synchronized (m.lock) {
+                lastRoute = r;
+                lastRouteWorld = c.world.getName();
+                lastRouteNet = null;
+            }
+            c.tell("cmd.route.overland", "length", r.length, "climb", r.climb, "drop", r.drop);
         });
     }
 
@@ -842,7 +921,9 @@ public final class HmCommand extends AbstractAsyncCommand {
             }
             int n = 0;
             long expires = System.currentTimeMillis() + 10 * 60 * 1000L;
-            for (int i = 0; i < lastRoute.polyline.size(); i += 4) {
+            // A cave route's polyline is about a block a point; an overland one's is the planner's 8-block cells.
+            int every = lastRoute.nodes.isEmpty() ? 2 : 4;
+            for (int i = 0; i < lastRoute.polyline.size(); i += every) {
                 MarkerBook.Spec s = new MarkerBook.Spec();
                 s.owner = owner(c) + ":route";
                 s.pos = WorldPos.of(c.world.getName(), lastRoute.polyline.get(i));

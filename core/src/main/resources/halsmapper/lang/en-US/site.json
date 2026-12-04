@@ -5,6 +5,8 @@
   "site.with": " with {facts}",
   "site.and2": "{a}, and {b}",
   "site.where": "in the {noun}{with}",
+  "site.hall.level": "running {from} to {to}",
+  "site.hall.down": "running {from} to {to} and sloping down",
   "site.size.small": "small",
   "site.size.large": "large",
   "site.size.huge": "huge",
