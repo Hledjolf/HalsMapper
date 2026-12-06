@@ -148,6 +148,7 @@ public final class PlacesCore {
         // Contract 1.1 (HM-D062): findRoute's answers carry trail; the registerHuntStarter slot exists.
         m.put("route.trail", routeSearch != null);
         m.put("huntStarter", Boolean.TRUE);
+        if (nearestSearch != null && nearestSearch.liveSpawners()) m.put("spawners", "live");
         m.put("marks", markSuggester != null);
         m.put("describeSite", siteDescriber == null ? new ArrayList<Object>() : new ArrayList<Object>(siteDescriber.styles()));
         m.put("describeRoute", routeDescriber == null ? new ArrayList<Object>() : new ArrayList<Object>(routeDescriber.styles()));

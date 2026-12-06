@@ -54,6 +54,11 @@ public final class Searches {
         /** The kinds it answers now: some of {@code ore}, {@code block}, {@code fluid}, {@code mob}, {@code spawner}. */
         List<String> kinds();
 
+        /** {@code kind: spawner} reads the world's spawn markers as they are now (1.0.2, QG-087). */
+        default boolean liveSpawners() {
+            return false;
+        }
+
         /**
          * Null when {@code what} names nothing this world knows (the call then fails {@code badArgument}, field
          * {@code query.what}); otherwise the job.

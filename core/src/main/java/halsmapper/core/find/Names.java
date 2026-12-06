@@ -31,9 +31,14 @@ public final class Names {
         return readable(bare);
     }
 
-    /** {@link #block} for the middle of a sentence: "copper ore". */
+    /**
+     * {@link #block} for the middle of a sentence: "copper ore", "stone stalactite". The variant after " - " is for lists
+     * ("Stone Stalactite - Large"); nobody says it (HM-D072).
+     */
     public static String spoken(BlockTable bt, String key) {
-        return block(bt, key).toLowerCase(Locale.ROOT);
+        String n = block(bt, key);
+        int dash = n.indexOf(" - ");
+        return (dash > 0 ? n.substring(0, dash).trim() : n).toLowerCase(Locale.ROOT);
     }
 
     /** The key without a pack or folder prefix ("Hytale/Ore_Copper_Stone" -> "Ore_Copper_Stone"). */

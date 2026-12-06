@@ -34,9 +34,7 @@ import halsmapper.core.network.NetworkParams;
 import halsmapper.core.network.Node;
 import halsmapper.core.network.VoidAnalysis;
 import halsmapper.core.path.GnaExport;
-import halsmapper.core.path.PathFinder;
-import halsmapper.core.path.PathOptions;
-import halsmapper.core.path.Route;
+import halsmapper.core.places.WalkRoute;
 import halsmapper.core.places.Answer;
 import halsmapper.core.places.ModPlaces;
 import halsmapper.core.scan.Clock;
@@ -824,10 +822,9 @@ public final class HmCommand extends AbstractAsyncCommand {
     // route, network, scan (operators)
     // ---------------------------------------------------------------------------------------------------
 
-    Route lastRoute;
+    /** The last {@code /hm route to}'s stretches, in walking order. */
+    List<WalkRoute.Leg> lastRoute;
     String lastRouteWorld;
-    /** The network {@link #lastRoute} runs over, for {@code /hm map route}. */
-    Network lastRouteNet;
 
     /** Analyzes the chunks covering two points (plus a margin) and returns the network job and its analysis. */
     private VoidAnalysis analysis(Mapper m, WorldState ws, Pos a, Pos b, int marginChunks) {
@@ -864,53 +861,45 @@ public final class HmCommand extends AbstractAsyncCommand {
             }
             to = k.pos.pos();
         }
-        WorldState ws;
-        VoidAnalysis va;
-        synchronized (m.lock) {
-            ws = m.world(c.world.getName());
-            if (ws == null) return;
-            va = analysis(m, ws, c.pos, to, 1);
-        }
-        Stepper job = va.job();
-        c.tell("cmd.route.working");
         Pos from = c.pos;
-        submit(m, c, "route", WorkRunner.Priority.INTERACTIVE, job, () -> {
-            Route r;
-            synchronized (m.lock) {
-                Network net = va.network();
-                r = PathFinder.find(net, PathFinder.End.pos(from), PathFinder.End.pos(to), null, PathOptions.defaults());
-                lastRoute = r;
-                lastRouteWorld = c.world.getName();
-                lastRouteNet = net;
-            }
-            if (r == null) {
-                overlandRoute(m, c, ws, from, to);
-                return;
-            }
-            c.tell("cmd.route.found", "length", r.length, "places", r.nodes.size(), "climb", r.climb, "drop", r.drop,
-                "provisional", r.provisional ? c.lang.get("cmd.route.provisional") : "");
-        });
-    }
-
-    /** No way through the caves: over open ground, when both ends are at the surface (1.0.1, HM-D061 item 3). */
-    private void overlandRoute(Mapper m, Caller c, WorldState ws, Pos from, Pos to) {
-        halsmapper.core.directions.OverlandRoute job;
+        WalkRoute job;
         synchronized (m.lock) {
-            job = new halsmapper.core.directions.OverlandRoute(ws.surface(), from, to);
+            WorldState ws = m.world(c.world.getName());
+            if (ws == null) return;
+            job = new WalkRoute(ws.chunks, ws.name, ws.surface(), m.surveys, NetworkParams.parse(Resources.text("halsmapper/network.json")), from, to);
         }
+        c.tell("cmd.route.working");
         submit(m, c, "route", WorkRunner.Priority.INTERACTIVE, job, () -> {
-            Route r = job.route();
-            if (r == null) {
+            if (job.legs().isEmpty()) {
                 c.tell("cmd.route.none");
                 return;
             }
             synchronized (m.lock) {
-                lastRoute = r;
+                lastRoute = job.legs();
                 lastRouteWorld = c.world.getName();
-                lastRouteNet = null;
             }
-            c.tell("cmd.route.overland", "length", r.length, "climb", r.climb, "drop", r.drop);
+            c.say(routeWords(c.lang, job));
         });
+    }
+
+    /** What {@code /hm route to} answers: how far, and which parts are through caves and over the ground. */
+    public static String routeWords(Lang lang, WalkRoute w) {
+        List<WalkRoute.Leg> legs = w.legs();
+        int caves = 0, ground = 0;
+        for (WalkRoute.Leg l : legs) {
+            if (l.overland()) ground += l.route.length;
+            else caves += l.route.length;
+        }
+        WalkRoute.Leg first = legs.get(0), last = legs.get(legs.size() - 1);
+        String key;
+        if (legs.size() == 1) key = first.overland() ? "cmd.route.overland" : "cmd.route.caves";
+        else if (legs.size() == 3) key = "cmd.route.between";
+        else key = first.overland() ? "cmd.route.in" : "cmd.route.out";
+        // The cave mouth the player makes for first: where the first leg ends.
+        Pos mouth = first.route.polyline.get(first.route.polyline.size() - 1);
+        return lang.get(key, "length", w.length(), "caves", caves, "ground", ground, "x", mouth.x, "y", mouth.y, "z", mouth.z,
+            "climb", w.climb(), "drop", w.drop(), "provisional", w.provisional() ? lang.get("cmd.route.provisional") : "")
+            + (w.gap() > 0 ? " " + lang.get("cmd.route.gap", "gap", w.gap()) : "") + " " + lang.get("cmd.route.show");
     }
 
     private void showRoute(Mapper m, Caller c) {
@@ -921,18 +910,22 @@ public final class HmCommand extends AbstractAsyncCommand {
             }
             int n = 0;
             long expires = System.currentTimeMillis() + 10 * 60 * 1000L;
-            // A cave route's polyline is about a block a point; an overland one's is the planner's 8-block cells.
-            int every = lastRoute.nodes.isEmpty() ? 2 : 4;
-            for (int i = 0; i < lastRoute.polyline.size(); i += every) {
-                MarkerBook.Spec s = new MarkerBook.Spec();
-                s.owner = owner(c) + ":route";
-                s.pos = WorldPos.of(c.world.getName(), lastRoute.polyline.get(i));
-                s.label = c.lang.get("cmd.route.marker", "n", ++n);
-                s.icon = "route";
-                s.players.add(c.id.toString());
-                s.expires = expires;
-                s.source = "route";
-                m.book.add(s);
+            for (WalkRoute.Leg leg : lastRoute) {
+                // A cave's polyline has a point every 4 blocks; the overland planner's cells are 8 blocks.
+                int every = leg.overland() ? 4 : 2, size = leg.route.polyline.size();
+                for (int i = 0; i < size; i++) {
+                    // Every so often, and where the stretch ends (a cave mouth, or the target).
+                    if (i % every != 0 && i != size - 1) continue;
+                    MarkerBook.Spec s = new MarkerBook.Spec();
+                    s.owner = owner(c) + ":route";
+                    s.pos = WorldPos.of(c.world.getName(), leg.route.polyline.get(i));
+                    s.label = c.lang.get("cmd.route.marker", "n", ++n);
+                    s.icon = "route";
+                    s.players.add(c.id.toString());
+                    s.expires = expires;
+                    s.source = "route";
+                    m.book.add(s);
+                }
             }
             c.tell("cmd.route.marked", "n", n);
         }

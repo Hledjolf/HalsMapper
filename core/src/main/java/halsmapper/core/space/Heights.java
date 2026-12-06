@@ -31,6 +31,21 @@ public final class Heights {
         return h;
     }
 
+    private final Map<Long, Heightmap.Builder> building = new HashMap<>();
+
+    /** For sliced jobs: reads one section toward a column's heightmap; true once it's there ({@link #at} is then free). */
+    public boolean ready(int x, int z) {
+        int size = view.sectionSize();
+        int cx = Math.floorDiv(x, size), cz = Math.floorDiv(z, size);
+        long k = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        if (maps.containsKey(k)) return true;
+        Heightmap.Builder b = building.computeIfAbsent(k, o -> new Heightmap.Builder(view, cx, cz));
+        if (!b.step()) return false;
+        maps.put(k, b.result());
+        building.remove(k);
+        return true;
+    }
+
     /** Ground y at a column; {@link Heightmap#NONE} or {@link Heightmap#UNKNOWN} as the heightmap says. */
     public int ground(int x, int z) {
         return at(x, z).groundAt(x, z);

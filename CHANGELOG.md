@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.2 (2026-12-05), Hytale 0.7.7
+
+- `/hm route` from inside a cave to a place on the surface goes out of a cave mouth and over the ground to it, instead of ending in the rock underneath. The same the other way round, and between two caves that aren't joined.
+- `/hm route` uses the ground already surveyed, so it answers much sooner, and its distances count the walk across each chamber.
+- `/hm route` says when a target is inside rock, and how near the way gets to it.
+- `/hm describe` says what you can see from where you stand: what the floor and walls are made of, any ore showing, and up to three things that catch the eye, such as torches, glowing mushrooms, hanging moss or a coffin. Things the next cave has too come last.
+- `/hm describe` names the crypt, mine, camp or ruin you're in or beside.
+- For mod authors: a mod can add its own blocks to what descriptions notice, with `halsmapper/eyecatch/*.json` in its jar, and to what floors and walls are called, with `halsmapper/materials/*.json`.
+- For mod authors: `findPrefabs` answers `notMappedYet`, not `nothingMatched`, while the list of prefabs is still being built after the server starts.
+- For mod authors: `findNearest` with `kind: spawner` reads the spawn markers near the place asked about. Before, it found only those an operator's `/hm find spawner` had read in. `capabilities()` says `"spawners": "live"`.
+- Known problems: `/hm describe` can leave out something plain to see, such as hanging moss when the caves next door have it too, or count only one of several torches. It doesn't say how much of a thing there is. Iron showing in cracked basalt isn't named as iron ore. Fixes are planned for the next version.
+
 ## 1.0.1 (2026-12-04), Hytale 0.7.7
 
 - The Treasure Hunt is now the Treasure Map, and `/hm treasure` starts it (`/hm hunt` still works).

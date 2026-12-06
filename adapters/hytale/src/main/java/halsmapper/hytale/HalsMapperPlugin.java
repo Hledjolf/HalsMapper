@@ -106,6 +106,7 @@ public final class HalsMapperPlugin extends JavaPlugin {
         for (String problem : problems) warn(problem);
         String build = HytaleServer.class.getPackage() == null ? null : HytaleServer.class.getPackage().getImplementationVersion();
         Mapper m = new Mapper(settings, tables, lang, build == null ? "unknown" : build, data, this::warn);
+        Sidecars.read(m.describer(), this::info, this::warn);
         m.useRunner(pickRunner());
         // Every none or failed answer to another mod, one line (HM-D045).
         m.places.log = this::info;

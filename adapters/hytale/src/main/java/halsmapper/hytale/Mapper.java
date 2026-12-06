@@ -1,5 +1,9 @@
 package halsmapper.hytale;
 
+import halsmapper.core.describe.DescriberConfig;
+import halsmapper.core.describe.DescriberData;
+import halsmapper.core.describe.Eyecatch;
+import halsmapper.core.describe.Materials;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import halsmapper.core.blocks.BlockClass;
@@ -114,16 +118,30 @@ public final class Mapper {
             WorldState s = world(world);
             return s == null ? new LinkedHashMap<>() : s.inventory.exposedAround(x, z, NetworkSiteDescriber.REGION_CHUNKS);
         };
-        places.setSiteDescriber(new NetworkSiteDescriber(networks, langs, regions, surveys));
+        places.setSiteDescriber(new NetworkSiteDescriber(networks, langs, regions, surveys, describer(), new PrefabIndex()));
         places.setPrefabSearch(new PrefabPlacesSearch(new PrefabIndex()));
         // describeRoute (V1.2): shares the network cache with the site search, so a found site routes at once.
         places.setRouteDescriber(new NetworkRouteDescriber(networks, params, langs, (world, x, z) -> new LinkedHashMap<>(), surveys));
         // Contract 0.4: findNearest over the finders and each world's inventory, findRoute over the shared network
         // cache, suggestMark from huntmarks.json.
         places.setNearestSearch(new FinderNearestSearch(
-            (world, src) -> {
-                WorldState s = world(world);
-                return s == null ? null : s.inventory;
+            new FinderNearestSearch.Inventories() {
+                @Override
+                public halsmapper.core.inventory.Inventory inventory(String world, halsmapper.core.world.ChunkSource src) {
+                    WorldState s = world(world);
+                    return s == null ? null : s.inventory;
+                }
+
+                @Override
+                public boolean liveSpawners() {
+                    return true;
+                }
+
+                @Override
+                public void refreshSpawners(String world, int cx0, int cz0, int cx1, int cz1) {
+                    WorldState s = world(world);
+                    if (s != null) s.refreshSpawners(cx0, cz0, cx1, cz1);
+                }
             },
             world -> {
                 WorldState s = world(world);
@@ -303,6 +321,25 @@ public final class Mapper {
     /** Every world's state made so far. Under the lock. */
     public java.util.Collection<WorldState> worldStates() {
         return new ArrayList<>(worlds.values());
+    }
+
+    private DescriberData describerData;
+
+    /** What descriptions use: sizes and tiers, what catches the eye, what floors and walls are called. A bad file is left out. */
+    public DescriberData describer() {
+        if (describerData != null) return describerData;
+        DescriberConfig cfg = DescriberConfig.defaults();
+        Eyecatch eye = new Eyecatch();
+        Materials made = new Materials();
+        try {
+            cfg = DescriberConfig.parse(Resources.text("halsmapper/describer.json"));
+            eye.load(Resources.text("halsmapper/eyecatch.json"));
+            made.load(Resources.text("halsmapper/materials.json"));
+        } catch (RuntimeException e) {
+            problems.add("descriptions are plainer: " + e.getMessage());
+        }
+        describerData = new DescriberData(cfg, eye, made);
+        return describerData;
     }
 
     /** Block classes: the shipped file, then other mods' sidecars (none read yet in 1.0). */

@@ -10,8 +10,8 @@ Most of it is an **operator's and Creative player's tool**. Survival players mee
 
 - **Finders.** `/hm find ore copper` lists the nearest copper, by distance and direction, from your own level outward. Also any block (`stone`), fluids, live mobs, spawners and prefabs (ruins, mineshafts, camps). Add `mark` to put the results on your map.
 - **The cave network.** In the background, Hal's Mapper surveys the land around players: every chamber, tunnel, dead end and cave mouth, and how they join. Nothing to set up, and a world's survey is kept between restarts.
-- **Routes on foot.** `/hm route to <x y z or marker>` finds a way on foot from where you stand to the place you name, through the caves the survey has mapped, or over open ground when both places are on the surface and no cave joins them. It tells you how far it is and how much climbing it takes. `/hm route show` marks the way on your map.
-- **Describe here.** `/hm describe` tells you about the space you're standing in: a large, low chamber, a narrow tunnel, and what's in it.
+- **Routes on foot.** `/hm route to <x y z or marker>` finds a way on foot from where you stand to the place you name, through the caves, over open ground, or both: out of a cave by its mouth and across the surface to your camp. It tells you how far each part is and how much climbing it takes. `/hm route show` marks the way on your map.
+- **Describe here.** `/hm describe` tells you what you see from where you stand: the kind of place and which way it runs, what the floor and walls are made of, any ore showing, and what catches the eye. "A long chamber running south to north and sloping down, with a dry mud floor and stone walls, copper ore showing. Two torches on the wall, hanging moss and hanging roots." In or beside a crypt, a mine or a camp, it says so.
 - **A Treasure Map quest** (with the Quest Generator). Hal's Mapper picks a cave site 48 to 96 blocks away and a route into it, and the chest of treasure waits at the end. It's offered in every player's Quest Log, and an operator can start it for anyone with `/hm treasure`:
   - **Easy:** checkpoints to follow, each marked on the map. With the Quest Generator 1.0.1 or later, the way to each one is lit as well;
   - **Medium:** just the chest's coordinates. Finding the way is up to you.
@@ -35,8 +35,8 @@ Most of it is an **operator's and Creative player's tool**. Survival players mee
 | --- | --- |
 | `/hm` | Lists the commands you can use |
 | `/hm find <ore, stone, fluid, mob, spawner, prefab> <what or any>` | The nearest matches. Options: `radius`, `up`, `down`, `exposed` or `all`, `mark` |
-| `/hm route to <x y z or marker>` | A way on foot, through the caves or over open ground, from where you stand; `/hm route show` marks it on your map |
-| `/hm describe` | Describes the space you're standing in |
+| `/hm route to <x y z or marker>` | A way on foot, through the caves, over open ground or both, from where you stand; `/hm route show` marks it on your map |
+| `/hm describe` | Says what you see from where you stand |
 | `/hm mark add <label>`, `list`, `remove`, `share` | Your map markers |
 | `/hm changes [radius]` | What players have changed nearby since the world was made |
 | `/hm treasure [player] [easy or medium]` | Starts the Treasure Map quest for you or a player (needs the Quest Generator); `/hm hunt` does the same |
@@ -53,7 +53,7 @@ In `mods/Hledjolf_HalsMapper/config.json`: which tools Creative players get, whe
 
 - Hytale server **0.7.7**, dedicated servers and singleplayer.
 - Directions and descriptions are in English. The words are data files, so other languages can be added.
-- Ores and blocks from other mods are found too. Mods can name their own blocks' kinds (ore, stone, built) with a small data file.
+- Ores and blocks from other mods are found too. Mods can add their own blocks to what descriptions notice, with a small data file.
 
 ## For mod authors
 

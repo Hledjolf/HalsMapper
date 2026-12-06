@@ -28,8 +28,11 @@ public final class DescribeHere {
         public final String shape;
         public final List<Fact> facts;
         public final int cells;
+        /** The shape's words with their article, for a sentence that says more: "a large, low chamber". */
+        public final String lead;
 
-        Description(String text, String shape, List<Fact> facts, int cells) {
+        Description(String text, String shape, List<Fact> facts, int cells, String lead) {
+            this.lead = lead;
             this.text = text;
             this.shape = shape;
             this.facts = facts;
@@ -117,7 +120,7 @@ public final class DescribeHere {
         List<Fact> all = new ArrayList<>();
         all.add(new Fact(Fact.Kind.SHAPE, shape, 1, 0, null));
         all.addAll(facts);
-        return new Description(text, shape, all, n);
+        return new Description(text, shape, all, n, shape.equals("outdoors") ? shapeWords : lang.get("describe.lead", "lead", lead));
     }
 
     /**

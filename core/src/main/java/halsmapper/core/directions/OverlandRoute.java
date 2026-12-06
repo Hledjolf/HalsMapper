@@ -75,7 +75,8 @@ public final class OverlandRoute implements Stepper {
         return underground;
     }
 
-    static boolean atSurface(int ground, int y) {
+    /** At most {@link #SURFACE_SLACK} blocks below the ground, or above it. */
+    public static boolean atSurface(int ground, int y) {
         if (ground == Heightmap.NONE || ground == Heightmap.UNKNOWN) return false;
         return y >= ground - SURFACE_SLACK;
     }

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "The site describer's sizes and scores (design V1.1 section 4.1a). Whole numbers; unknown keys are refused.",
+  "about": "The site describer's sizes and scores (design V1.1 section 4.1a). Whole numbers, and the order facts are ranked in; unknown keys are refused.",
   "chamberSmall": 3,
   "chamberLarge": 6,
   "chamberHuge": 10,
@@ -15,7 +15,11 @@
   "poolMinCells": 4,
   "poolScore": 6,
   "lavaMultiplier": 3,
-  "furnishingBase": 4,
+  "glowMultiplier": 3,
   "spawnerScore": 5,
-  "maxFacts": 2
+  "maxFacts": 2,
+  "maxFeatures": 3,
+  "maxFeaturesInPrefab": 2,
+  "neighbourRule": 1,
+  "tiers": ["landmark", "prefab", "eyecatch", "pool", "furnishing", "block", "spawner"]
 }

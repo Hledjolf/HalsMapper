@@ -1,6 +1,7 @@
 {
   "describe.sentence": "a {lead}{with}.",
   "describe.sentence.outdoors": "{lead}{with}.",
+  "describe.lead": "a {lead}",
   "describe.size.small": "small",
   "describe.size.large": "large",
   "describe.size.huge": "huge",

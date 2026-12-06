@@ -36,7 +36,6 @@ import org.bson.BsonDocument;
 import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonValue;
-import org.joml.Vector3d;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -524,7 +523,10 @@ public final class Hunts {
         if (hunter == null || at == null || hunter.getReference() == null) return;
         Store<EntityStore> store = w.getEntityStore().getStore();
         List<Ref<EntityStore>> viewers = List.of(hunter.getReference());
-        ParticleUtil.spawnParticleEffect(settings.glow, new Vector3d(at.x + 0.5, at.y + 0.5, at.z + 0.5), viewers, store);
+        // The effect has no end of its own, and the short forms give it none: each resend left another beam (QG-085). So it
+        // lasts until just after the next one.
+        ParticleUtil.spawnParticleEffect(settings.glow, at.x + 0.5, at.y + 0.5, at.z + 0.5, 0f, 0f, 0f, 1f, null, null, viewers, store,
+            settings.glowEveryMs / 1000f + 0.5f);
     }
 
     private void marker(World w, HuntEvent e) {

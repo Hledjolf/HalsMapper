@@ -43,6 +43,18 @@ public final class FinderNearestSearch implements Searches.NearestSearch {
         default ScanJob.Listener hook(String world, FinderKind kind) {
             return null;
         }
+
+        /** True when {@link #refreshSpawners} reads the world's live spawn markers. */
+        default boolean liveSpawners() {
+            return false;
+        }
+
+        /**
+         * Puts the world's spawn markers, as they are now, in the records of these chunks (QG-087: without it only an
+         * operator's {@code /hm find spawner} ever did). Called on the world's thread, before a spawner search reads them.
+         */
+        default void refreshSpawners(String world, int cx0, int cz0, int cx1, int cz1) {
+        }
     }
 
     /** Port: live mobs in a world; null when the world has none to report. */
@@ -76,6 +88,11 @@ public final class FinderNearestSearch implements Searches.NearestSearch {
         if (mobs != null) k.add("mob");
         k.add("spawner");
         return k;
+    }
+
+    @Override
+    public boolean liveSpawners() {
+        return inventories.liveSpawners();
     }
 
     static FinderKind finderKind(String kind) {
@@ -128,6 +145,7 @@ public final class FinderNearestSearch implements Searches.NearestSearch {
         private int at;
         private FinderJob running;
         private List<Object> result;
+        private boolean fresh;
 
         Job(ChunkSource src, WorldPos near, NearestQuery q) {
             this.src = src;
@@ -151,6 +169,14 @@ public final class FinderNearestSearch implements Searches.NearestSearch {
 
         @Override
         public Status step(Slice slice) {
+            if (!fresh) {
+                fresh = true;
+                if ("spawner".equals(q.kind)) {
+                    int size = src.sectionSize(), r = (q.radius + size - 1) / size;
+                    int cx = Math.floorDiv(near.x, size), cz = Math.floorDiv(near.z, size);
+                    inventories.refreshSpawners(near.world, cx - r, cz - r, cx + r, cz + r);
+                }
+            }
             while (at < whats.size()) {
                 FinderQuery fq = query(whats.get(at));
                 if ("mob".equals(q.kind)) {

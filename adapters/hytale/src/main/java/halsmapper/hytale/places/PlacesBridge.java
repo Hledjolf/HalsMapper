@@ -159,7 +159,8 @@ public final class PlacesBridge implements Places {
             vague instanceof String ? (String) vague : "false", strings(m.get("sites")), Boolean.TRUE.equals(m.get("prefabs")),
             strings(m.get("describeSite")), strings(m.get("describeRoute")), strings(m.get("nearest")),
             Boolean.TRUE.equals(m.get("route")), Boolean.TRUE.equals(m.get("marks")),
-            Boolean.TRUE.equals(m.get("route.trail")), Boolean.TRUE.equals(m.get("huntStarter")));
+            Boolean.TRUE.equals(m.get("route.trail")), Boolean.TRUE.equals(m.get("huntStarter")),
+            m.get("spawners") == null ? null : str(m.get("spawners")));
     }
 
     static Object siteRef(SiteRef s) {

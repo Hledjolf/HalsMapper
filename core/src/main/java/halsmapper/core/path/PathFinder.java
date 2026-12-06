@@ -146,6 +146,24 @@ public final class PathFinder {
         return seen;
     }
 
+    /** Every node that can be walked to from {@code startId} under {@code opt} (the start included). */
+    public static java.util.Set<String> reachableFrom(Network net, String startId, PathOptions opt) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        java.util.ArrayDeque<String> q = new java.util.ArrayDeque<>();
+        seen.add(startId);
+        q.add(startId);
+        while (!q.isEmpty()) {
+            String u = q.poll();
+            for (Edge e : net.edgesAt(u)) {
+                String v = e.other(u);
+                if (seen.contains(v) || Double.isInfinite(cost(e, e.from.equals(u), opt))) continue;
+                seen.add(v);
+                q.add(v);
+            }
+        }
+        return seen;
+    }
+
     /** The nearest node to a position, of a type (null = any). Ties break by id. */
     public static Node nearest(Network net, Pos p, NodeType type) {
         Node best = null;

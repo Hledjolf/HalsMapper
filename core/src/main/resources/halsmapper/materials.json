@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "about": "What floors and walls are made of, for descriptions. A key is a block key or a pattern (* stands for any text); the pattern with the most letters wins. An empty name is never said as a surface. A block no pattern matches is called by its own name, without its shape (stairs, half slab, pillar).",
+  "materials": {
+    "Soil_Dirt*": "dirt",
+    "Soil_Dirt_Burnt*": "burnt dirt",
+    "Soil_Grass*": "grass",
+    "Soil_Pathway*": "trodden earth",
+    "Soil_Mud*": "mud",
+    "Soil_Mud_Dry*": "dry mud",
+    "Soil_*Gravel*": "gravel",
+    "Soil_Gravel_Mossy*": "mossy gravel",
+    "Soil_Sand*": "sand",
+    "Soil_Snow*": "snow",
+    "Soil_Pebbles*": "pebbles",
+    "Soil_Leaves*": "fallen leaves",
+    "Soil_Needles*": "pine needles",
+    "Rock_Ice*": "ice",
+    "Rock_Stone_Cobble_Mossy*": "mossy cobblestone",
+    "Rock_Stone_Brick_Mossy*": "mossy stone brick",
+    "Wood_*Planks*": "wooden planks",
+    "*Stalactite*": "",
+    "*Rubble*": "",
+    "Rock_Crystal_*": "",
+    "Rock_Gem_*": "",
+    "Ore_*": "",
+    "Ore_*_Cracked": "cracked rock",
+    "Furniture_*": "",
+    "Deco_*": "",
+    "Bench_*": "",
+    "Plant_Moss_*": "moss"
+  }
+}

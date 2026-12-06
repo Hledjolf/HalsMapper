@@ -39,9 +39,10 @@ public final class SiteDescriber {
     private final Lang lang;
     private final BlockTable blocks;
     private final DescriberConfig cfg;
+    private final Eyecatch eyecatch;
 
     public SiteDescriber(Lang lang, BlockTable blocks) {
-        this(lang, blocks, DescriberConfig.defaults());
+        this(lang, blocks, DescriberData.none());
     }
 
     /** With sizes and scores from {@code describer.json} (V1.1 §4.1a). */
@@ -49,6 +50,15 @@ public final class SiteDescriber {
         this.lang = lang;
         this.blocks = blocks;
         this.cfg = cfg;
+        this.eyecatch = new Eyecatch();
+    }
+
+    /** With what catches the eye too (V1.1 §4.1). */
+    public SiteDescriber(Lang lang, BlockTable blocks, DescriberData data) {
+        this.lang = lang;
+        this.blocks = blocks;
+        this.cfg = data.config;
+        this.eyecatch = data.eyecatch;
     }
 
     // ---------------------------------------------------------------------------------------------------
@@ -65,7 +75,7 @@ public final class SiteDescriber {
             String key = e.getKey();
             int count = e.getValue();
             if (ctx.landmarks.contains(key)) {
-                out.add(new Fact(Fact.Kind.LANDMARK, key, count, LANDMARK + count, null));
+                out.add(new Fact(Fact.Kind.LANDMARK, key, count, LANDMARK + count, null, cfg.tier("landmark")));
                 continue;
             }
             if (count < cfg.distinctMinCells || here == 0) continue;
@@ -81,42 +91,45 @@ public final class SiteDescriber {
             }
             if (ratio < cfg.distinctRatio) continue;
             double score = ratio * multiplier(key);
-            out.add(new Fact(Fact.Kind.BLOCK, key, count, score, wall(n, key, ctx)));
+            out.add(new Fact(Fact.Kind.BLOCK, key, count, score, wall(n, key, ctx), cfg.tier("block")));
         }
         for (Map.Entry<String, Integer> e : n.fluids.entrySet()) {
             if (e.getValue() < cfg.poolMinCells) continue;
             double score = cfg.poolScore * (isLava(e.getKey()) ? cfg.lavaMultiplier : 1);
-            out.add(new Fact(Fact.Kind.POOL, e.getKey(), e.getValue(), score, null));
+            out.add(new Fact(Fact.Kind.POOL, e.getKey(), e.getValue(), score, null, cfg.tier("pool")));
         }
         for (Map.Entry<String, Integer> e : n.furnishings.entrySet()) {
             String key = e.getKey();
             if (ctx.landmarks.contains(key)) {
-                out.add(new Fact(Fact.Kind.LANDMARK, key, e.getValue(), LANDMARK + e.getValue(), null));
+                out.add(new Fact(Fact.Kind.LANDMARK, key, e.getValue(), LANDMARK + e.getValue(), null, cfg.tier("landmark")));
                 continue;
             }
             BlockInfo b = blocks.byKey(key);
-            if (b != null && (b.cls == BlockClass.AIR || b.cls == BlockClass.PLANT)) continue;
-            double score = cfg.furnishingBase + e.getValue() * multiplier(key);
-            out.add(new Fact(Fact.Kind.FURNISHING, key, e.getValue(), score, null));
+            Eyecatch.Entry ec = eyecatch.of(b);
+            if (b != null && (b.cls == BlockClass.AIR || (b.cls == BlockClass.PLANT && ec == null))) continue;
+            if (ec != null && ec.weight == 0) continue;
+            int weight = ec == null ? Eyecatch.CLUTTER_WEIGHT : ec.weight;
+            out.add(new Fact(Fact.Kind.FURNISHING, key, e.getValue(), weight * counted(e.getValue()), null,
+                cfg.tier(weight > Eyecatch.CLUTTER_WEIGHT ? "eyecatch" : "furnishing")));
         }
         if (ctx.includeSpawners) {
             Map<String, Integer> sp = ctx.spawners.get(n.id);
             if (sp != null) {
                 for (Map.Entry<String, Integer> e : sp.entrySet()) {
-                    out.add(new Fact(Fact.Kind.SPAWNER, e.getKey(), e.getValue(), cfg.spawnerScore, null));
+                    out.add(new Fact(Fact.Kind.SPAWNER, e.getKey(), e.getValue(), cfg.spawnerScore, null, cfg.tier("spawner")));
                 }
             }
         }
-        if (ctx.network != null && cfg.neighbourSharedPercent != 100) out = discountShared(n, ctx.network, out);
+        if (ctx.network != null && cfg.neighbourRule != 0) out = sharedLast(n, ctx.network, out);
         Collections.sort(out);
         return out;
     }
 
     /**
      * V1.1 §4.1, "Different from its neighbours": a block, pool or furnishing fact that a node one edge away also has
-     * keeps {@code neighbourSharedPercent} of its score. Landmarks and spawners keep theirs.
+     * comes after every fact that isn't shared. Landmarks and spawners never move.
      */
-    private List<Fact> discountShared(Node n, Network net, List<Fact> facts) {
+    private List<Fact> sharedLast(Node n, Network net, List<Fact> facts) {
         List<Node> near = new ArrayList<>();
         for (Edge e : net.edgesAt(n.id)) {
             if (e == null) continue;
@@ -124,7 +137,6 @@ public final class SiteDescriber {
             if (other != null && other != n && !near.contains(other)) near.add(other);
         }
         if (near.isEmpty()) return facts;
-        double keep = cfg.neighbourSharedPercent / 100.0;
         List<Fact> out = new ArrayList<>(facts.size());
         for (Fact f : facts) {
             boolean shared = false;
@@ -134,9 +146,17 @@ public final class SiteDescriber {
                     break;
                 }
             }
-            out.add(shared ? new Fact(f.kind, f.key, f.count, f.score * keep, f.wall) : f);
+            out.add(shared ? new Fact(f.kind, f.key, f.count, f.score, f.wall, f.tier + SHARED) : f);
         }
         return out;
+    }
+
+    /** Added to a shared fact's tier: after every one that isn't. */
+    static final int SHARED = 1000;
+
+    /** 1 + log2 of the count: eight skulls count four times one, not eight. */
+    static double counted(int n) {
+        return 1 + Math.log(Math.max(1, n)) / Math.log(2);
     }
 
     private boolean sharedBy(Node o, Fact f) {
@@ -190,8 +210,54 @@ public final class SiteDescriber {
         List<Fact> top = top(n, ctx);
         chosen.addAll(top);
         String runs = runs(n, ctx.network);
+        if (runs == null && top.isEmpty()) {
+            String shaped = shapeWords(n, ctx.network);
+            if (shaped != null) return new Description(sentence(np + shaped), chosen);
+        }
         String with = with(top);
         return new Description(sentence(runs == null ? np + with : np + " " + runs + (with.isEmpty() ? "" : "," + with)), chosen);
+    }
+
+    /** A place's shape with its direction, for the start of a sentence that says more: "a long chamber running north to south". */
+    public String lead(Node n, Network net) {
+        String np = nounPhrase(n, true), runs = runs(n, net);
+        if (runs != null) return np + " " + runs;
+        String shaped = shapeWords(n, net);
+        return shaped == null ? np : np + shaped;
+    }
+
+    /**
+     * What sets a fork or a cave mouth apart when it has nothing else to say (HM-D072): "a fork: three ways, one
+     * climbing" or "a cave mouth, open to the north". Null for other places.
+     */
+    private String shapeWords(Node n, Network net) {
+        if (net == null) return null;
+        if (n.type == NodeType.ENTRANCE) {
+            for (Edge e : net.edgesAt(n.id)) {
+                Node o = net.node(e.other(n.id));
+                if (o == null || o.type != NodeType.SURFACE) continue;
+                int dx = o.pos.x - n.pos.x, dz = o.pos.z - n.pos.z;
+                if (dx == 0 && dz == 0) return lang.get("site.mouth.up");
+                return lang.get("site.mouth.open", "dir", lang.get("dir." + Compass.POINTS[Compass.point(Compass.heading(dx, dz))]));
+            }
+            return null;
+        }
+        if (n.type != NodeType.JUNCTION) return null;
+        int ways = 0, up = 0, down = 0;
+        for (Edge e : net.edgesAt(n.id)) {
+            List<Pos> pts = PathFinder.leg(net, e, e.from.equals(n.id));
+            int dy = pts.get(pts.size() - 1).y - pts.get(0).y;
+            ways++;
+            if (dy >= 4) up++;
+            else if (dy <= -4) down++;
+        }
+        if (ways < 2) return null;
+        String slopes = (up > 0 ? lang.get("site.ways.up", "n", count(up)) : "") + (down > 0 ? lang.get("site.ways.down", "n", count(down)) : "");
+        return lang.get("site.ways", "n", count(ways), "slopes", slopes);
+    }
+
+    private String count(int n) {
+        return n == 1 ? lang.get("site.num.1") : number(n);
     }
 
     /** {@link #runs}: ways out closer together than this (flat) don't show which way a hall goes. */
@@ -300,8 +366,14 @@ public final class SiteDescriber {
 
     /** The facts a description names: the best {@code maxFacts}. */
     public List<Fact> top(Node n, SiteContext ctx) {
-        List<Fact> facts = facts(n, ctx);
-        return facts.subList(0, Math.min(cfg.maxFacts, facts.size()));
+        List<Fact> out = new ArrayList<>();
+        java.util.Set<String> said = new java.util.HashSet<>();
+        for (Fact f : facts(n, ctx)) {
+            if (out.size() >= cfg.maxFacts) break;
+            // Never the same thing twice: "stone stalactite - large and stone stalactite - small" is stone stalactites.
+            if (f.kind == Fact.Kind.POOL || f.kind == Fact.Kind.SPAWNER || said.add(blockName(f.key))) out.add(f);
+        }
+        return out;
     }
 
     /** One fact as words. */
@@ -346,8 +418,7 @@ public final class SiteDescriber {
         if ((e.kind == EdgeKind.TUNNEL || e.kind == EdgeKind.CRAWL || e.kind == EdgeKind.CORRIDOR) && e.widthMean > 0 && e.widthMean < 2) {
             adj.add(lang.get("site.shape.narrow"));
         }
-        String noun = lang.get("site.edge." + e.kind.id());
-        String np = article(adj.isEmpty() ? noun : join(adj) + " " + noun);
+        String np = edgeNoun(e, adj);
         if (TERSE.equals(style) || e.kind == EdgeKind.DOOR || e.kind == EdgeKind.OPENING) {
             return new Description(sentence(np), chosen);
         }
@@ -357,15 +428,33 @@ public final class SiteDescriber {
             lined = ", " + lang.get("site.edge.lined", "block", blockName(linedKey));
             chosen.add(new Fact(Fact.Kind.BLOCK, linedKey, e.boundary.get(linedKey), 0, null));
         }
+        return new Description(sentence(np + ", " + motion(e, net) + lined), chosen);
+    }
+
+    private String edgeNoun(Edge e, List<String> adj) {
+        String noun = lang.get("site.edge." + e.kind.id());
+        return article(adj.isEmpty() ? noun : join(adj) + " " + noun);
+    }
+
+    /** A passage's shape and where it goes, for the start of a sentence that says more. */
+    public String lead(Edge e, Network net) {
+        List<String> adj = new ArrayList<>();
+        if ((e.kind == EdgeKind.TUNNEL || e.kind == EdgeKind.CRAWL || e.kind == EdgeKind.CORRIDOR) && e.widthMean > 0 && e.widthMean < 2) {
+            adj.add(lang.get("site.shape.narrow"));
+        }
+        return edgeNoun(e, adj) + ", " + motion(e, net);
+    }
+
+    private String motion(Edge e, Network net) {
         List<Pos> pts = PathFinder.leg(net, e, true);
         Pos a = pts.get(0), b = pts.get(pts.size() - 1);
         int dy = b.y - a.y;
         boolean winding = GnaExport.turning(pts) > Math.PI / 2;
         String vertical = dy <= -3 ? "Down" : dy >= 3 ? "Up" : "Level";
         String motion = lang.get("site.edge.motion." + (winding ? "winding" : "leading") + vertical);
-        if (a.x == b.x && a.z == b.z) return new Description(sentence(np + ", " + motion + lined), chosen);
+        if (a.x == b.x && a.z == b.z) return motion;
         String dir = lang.get("dir." + Compass.POINTS[Compass.point(Compass.heading(b.x - a.x, b.z - a.z))]);
-        return new Description(sentence(np + ", " + lang.get("site.edge.toward", "motion", motion, "dir", dir) + lined), chosen);
+        return lang.get("site.edge.toward", "motion", motion, "dir", dir);
     }
 
     /** The boundary key most over-represented against the region, or null (no region, or nothing distinctive). */
@@ -411,19 +500,19 @@ public final class SiteDescriber {
         return k.replace('_', ' ').toLowerCase(Locale.ROOT);
     }
 
-    private String number(int n) {
+    String number(int n) {
         String k = "site.num." + n;
         return lang.has(k) ? lang.get(k) : String.valueOf(n);
     }
 
-    private String article(String body) {
+    String article(String body) {
         if (body.isEmpty()) return body;
         char c = Character.toLowerCase(body.charAt(0));
         boolean vowel = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
         return lang.get(vowel ? "site.an" : "site.a", "x", body);
     }
 
-    private String sentence(String s) {
+    String sentence(String s) {
         return lang.get("site.sentence", "x", Lang.capitalize(s));
     }
 

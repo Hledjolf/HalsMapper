@@ -9,6 +9,10 @@ import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.chunk.BlockOperations;
 import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
+import com.hypixel.hytale.server.spawning.assets.spawnmarker.config.SpawnMarker;
+import com.hypixel.hytale.server.spawning.spawnmarkers.SpawnMarkerEntity;
 import com.hypixel.hytale.component.Ref;
 import halsmapper.core.dnc.BaselineFallback;
 import halsmapper.core.dnc.ChangeReport;
@@ -194,6 +198,36 @@ final class SelfTest {
         Places p = HalsMapperApi.places(MOD).orElse(null);
         if (p == null) {
             log.accept("DESCRIBECHECK no places API");
+            return;
+        }
+        if (arg.indexOf(';') >= 0) {
+            // Positions, "x,y,z;x,y,z;": what it says at each, and how long it took the first time and the second.
+            while (m.signatures() == null) Thread.sleep(500);
+            for (String one : arg.split(";")) {
+                if (one.isBlank()) continue;
+                Pos at = walkEnd(one);
+                for (int round = 1; round <= 2; round++) {
+                    long t0 = System.nanoTime();
+                    PollResult res = await(p, p.describeSite(SiteRef.at(apiPos(at)), "detailed", null));
+                    log.accept("DESCRIBECHECK " + at + " in " + (System.nanoTime() - t0) / 1_000_000 + " ms: "
+                        + (res.status() == PollStatus.OK ? res.siteText().text().text() : res.status() + " " + res.reason()));
+                }
+                log.accept("DESCRIBECHECK   prefabs: " + onWorld(() -> {
+                    synchronized (m.lock) {
+                        TreeSet<String> l = new TreeSet<>();
+                        for (int cx = Math.floorDiv(at.x - 32, 32); cx <= Math.floorDiv(at.x + 32, 32); cx++) {
+                            for (int cz = Math.floorDiv(at.z - 32, 32); cz <= Math.floorDiv(at.z + 32, 32); cz++) {
+                                List<halsmapper.core.prefab.PrefabHit> hs = m.world(world).prefabHits(cx, cz);
+                                if (hs == null) continue;
+                                for (halsmapper.core.prefab.PrefabHit h : hs) {
+                                    if (m.families.enabled(h.prefab)) l.add(h.prefab + " " + h.match + "% " + h.bounds.min() + ".." + h.bounds.max());
+                                }
+                            }
+                        }
+                        return l.size() > 12 ? new ArrayList<>(l).subList(0, 12) + " and " + (l.size() - 12) + " more" : l.toString();
+                    }
+                }));
+            }
             return;
         }
         String[] a = arg.split(",");
@@ -864,6 +898,61 @@ final class SelfTest {
         }
     }
 
+    /**
+     * Test runs only ({@code -Dhalsmapper.walkCheck=<fx>,<fy>,<fz>><tx>,<ty>,<tz>[;...]}): what {@code /hm route to}
+     * answers, through the job it runs. A y of {@code g} stands on the ground. Each is asked twice (the second finds the
+     * ground surveyed). Lines start "WALKCHECK", and count the points that are in rock.
+     */
+    private void walkCheck(String arg) throws Exception {
+        for (String one : arg.split(";")) {
+            String[] e = one.split(">");
+            Pos from = walkEnd(e[0]), to = walkEnd(e[1]);
+            for (int round = 1; round <= 2; round++) {
+                halsmapper.core.places.WalkRoute job;
+                synchronized (m.lock) {
+                    WorldState ws = m.world(world);
+                    job = new halsmapper.core.places.WalkRoute(ws.chunks, ws.name, ws.surface(), m.surveys,
+                        halsmapper.core.network.NetworkParams.parse(Resources.text("halsmapper/network.json")), from, to);
+                }
+                long t0 = System.nanoTime();
+                runJob("walk check", job);
+                long ms = (System.nanoTime() - t0) / 1_000_000;
+                String what = "WALKCHECK " + from + " > " + to + " in " + ms + " ms: ";
+                if (job.legs().isEmpty()) {
+                    log.accept(what + "no way");
+                    continue;
+                }
+                log.accept(what + halsmapper.hytale.command.HmCommand.routeWords(m.lang, job));
+                if (round == 2) continue;
+                for (halsmapper.core.places.WalkRoute.Leg leg : job.legs()) {
+                    List<Pos> line = leg.route.polyline;
+                    String rock = onWorld(() -> {
+                        halsmapper.core.world.WorldView v;
+                        synchronized (m.lock) {
+                            v = new halsmapper.core.world.WorldView(m.world(world).chunks);
+                        }
+                        int in = 0, unknown = 0;
+                        for (Pos p : line) {
+                            if (!v.isKnown(p.x, p.y, p.z)) unknown++;
+                            else if (!v.isOpen(p.x, p.y, p.z)) in++;
+                        }
+                        return in + " in rock, " + unknown + " not loaded";
+                    });
+                    log.accept("WALKCHECK   " + (leg.overland() ? "ground" : "caves") + " " + line.get(0) + " > " + line.get(line.size() - 1)
+                        + ", " + leg.route.length + " paces, " + line.size() + " points: " + rock);
+                }
+            }
+        }
+    }
+
+    private Pos walkEnd(String s) throws Exception {
+        String[] a = s.split(",");
+        int x = Integer.parseInt(a[0].trim()), z = Integer.parseInt(a[2].trim());
+        boolean onGround = a[1].trim().equals("g");
+        loadAround(new Pos(x, 0, z));
+        return new Pos(x, onGround ? onWorld(() -> ground(x, z)) + 1 : Integer.parseInt(a[1].trim()), z);
+    }
+
     /** Loads and pins 9x9 chunks around a point: the chest's spot reads live blocks, as around a player. */
     private void loadAround(Pos at) throws Exception {
         ChunkStore cs = w.getChunkStore();
@@ -976,6 +1065,11 @@ final class SelfTest {
             String dc = System.getProperty("halsmapper.describeCheck");
             if (dc != null && !dc.isEmpty()) {
                 describeCheck(dc);
+                return;
+            }
+            String wc = System.getProperty("halsmapper.walkCheck");
+            if (wc != null && !wc.isEmpty()) {
+                walkCheck(wc);
                 return;
             }
             String dump = System.getProperty("halsmapper.dumpNodes");
@@ -1307,6 +1401,9 @@ final class SelfTest {
             expect(m.hunts.hunt(w, a.hunt.id) == null, "the hunt is still listed");
             return "hunt " + a.hunt.id + " at " + a.hunt.siteId + "; second start returned it; cleared by its key";
         });
+        // Contract "spawners: live" (QG-087): another mod's search finds what the world has, with no /hm find before it.
+        // Last: it wakes a chunk, whose grass and water then change on their own.
+        check("findNearest spawner", () -> spawners(p));
     }
 
     private Hunt createdHunt;
@@ -1330,6 +1427,66 @@ final class SelfTest {
         expect(s == Stepper.Status.DONE, "status " + s + " " + job.failure());
         synchronized (m.lock) {
             return job.report();
+        }
+    }
+
+    /**
+     * As QuestGenerator asks (QG-087), beside a real spawn marker. With no player near, the world takes an entity away
+     * within a tick (P5), so the marker is placed, searched for and removed in one go on the world's thread; the search
+     * is the plugin's own, as another mod's call runs it. Then once more with the marker gone.
+     */
+    private String spawners(Places p) throws Exception {
+        expect("live".equals(p.capabilities().spawners()), "capabilities().spawners() " + p.capabilities().spawners());
+        Pos spot = centre.offset(6, 0, 4);
+        return onWorld(() -> {
+            com.hypixel.hytale.component.Store<EntityStore> es = w.getEntityStore().getStore();
+            TreeSet<String> ids = new TreeSet<>();
+            for (String k : SpawnMarker.getAssetMap().getAssetMap().keySet()) if (k.contains("Skeleton")) ids.add(k);
+            String id = ids.first();
+            SpawnMarkerEntity marker = new SpawnMarkerEntity();
+            marker.setSpawnMarker(SpawnMarker.getAssetMap().getAsset(id));
+            com.hypixel.hytale.component.Holder<EntityStore> h = EntityStore.REGISTRY.newHolder();
+            h.addComponent(SpawnMarkerEntity.getComponentType(), marker);
+            h.addComponent(TransformComponent.getComponentType(), new TransformComponent(
+                new org.joml.Vector3d(spot.x + 0.5, spot.y, spot.z + 0.5), new com.hypixel.hytale.math.vector.Rotation3f()));
+            h.addComponent(com.hypixel.hytale.server.core.entity.UUIDComponent.getComponentType(),
+                new com.hypixel.hytale.server.core.entity.UUIDComponent(UUID.randomUUID()));
+            // An entity put in a chunk that isn't ticking is stored away with it at once: wake the column and its section.
+            ChunkStore cs = w.getChunkStore();
+            int cx = Math.floorDiv(spot.x, 32), cy = Math.floorDiv(spot.y, 32), cz = Math.floorDiv(spot.z, 32);
+            List<Ref<ChunkStore>> wake = new ArrayList<>();
+            wake.add(cs.getChunkReference(ChunkUtil.indexChunk(cx, cz)));
+            wake.add(cs.getChunkSectionReference(cx, cy, cz));
+            for (Ref<ChunkStore> r : wake) {
+                if (r != null && r.isValid()) cs.getStore().removeComponentIfExists(r, ChunkStore.REGISTRY.getNonTickingComponentType());
+            }
+            Ref<EntityStore> ref = es.addEntity(h, com.hypixel.hytale.component.AddReason.SPAWN);
+            expect(ref != null && ref.isValid(), "the marker wasn't placed");
+            halsmapper.core.places.Answer with;
+            try {
+                with = askSpawners();
+            } finally {
+                if (ref.isValid()) es.removeEntity(ref, com.hypixel.hytale.component.RemoveReason.REMOVE);
+            }
+            expect(halsmapper.core.places.Answer.OK.equals(with.status), "beside a " + id + " marker: " + with.toJson());
+            expect(String.valueOf(with.result).contains(id), "placed " + id + ", found " + with.result);
+            halsmapper.core.places.Answer without = askSpawners();
+            expect(halsmapper.core.places.Answer.NONE.equals(without.status), "with the marker gone: " + without.toJson());
+            return "found the " + id + " placed beside it; none once it's gone";
+        });
+    }
+
+    private halsmapper.core.places.Answer askSpawners() {
+        synchronized (m.lock) {
+            halsmapper.core.places.ModPlaces mod = m.places.bind("Hledjolf:HalsMapperSelfTest");
+            Map<String, Object> q = new LinkedHashMap<>();
+            q.put("kind", "spawner");
+            q.put("what", new ArrayList<Object>(List.of("Trork", "Goblin", "Outlander", "Skeleton", "Zombie")));
+            q.put("radius", 32L);
+            q.put("limit", 8L);
+            String h = mod.findNearest(halsmapper.core.markers.WorldPos.of(world, centre).toJson(), q);
+            for (Stepper s : m.places.drainJobs()) halsmapper.core.work.Slices.runToEnd(s);
+            return mod.poll(h);
         }
     }
 

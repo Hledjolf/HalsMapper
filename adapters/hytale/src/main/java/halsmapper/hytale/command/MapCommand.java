@@ -48,14 +48,25 @@ final class MapCommand {
         return d.equals("worn") || d.equals("decoy") ? d : "plain";
     }
 
-    /** The caller's last {@code /hm route}. */
+    /** The caller's last {@code /hm route}: its stretch through the caves, with the walk to it when there is one. */
     private static void route(HmCommand cmd, Mapper m, HmCommand.Caller c, List<String> words) {
-        Route r;
-        Network net;
+        Route r = null;
+        Network net = null;
+        List<Pos> before = List.of();
         WorldState ws;
         synchronized (m.lock) {
-            r = cmd.lastRoute;
-            net = cmd.lastRouteNet;
+            if (cmd.lastRoute != null) {
+                for (halsmapper.core.places.WalkRoute.Leg leg : cmd.lastRoute) {
+                    if (leg.overland() && r == null) {
+                        before = leg.route.polyline;
+                    } else if (!leg.overland() && !leg.route.nodes.isEmpty()) {
+                        // The last cave: the one the target is in, when it's in one.
+                        if (r != null) before = List.of();
+                        r = leg.route;
+                        net = leg.net;
+                    }
+                }
+            }
             ws = m.world(c.world.getName());
         }
         if (r == null || net == null || ws == null || !c.world.getName().equals(cmd.lastRouteWorld)) {
@@ -63,6 +74,7 @@ final class MapCommand {
             return;
         }
         MapMaker.Input in = input(m, ws, net, r, "route-" + r.nodes.get(r.nodes.size() - 1));
+        in.overland.addAll(before);
         write(m, c, "route", in, difficulty(words, 2));
     }
 
@@ -124,7 +136,7 @@ final class MapCommand {
         in.route = r;
         in.seed = seed;
         in.lang = m.lang;
-        in.describer = new SiteDescriber(m.lang, ws.chunks.blocks());
+        in.describer = new SiteDescriber(m.lang, ws.chunks.blocks(), m.describer());
         return in;
     }
 

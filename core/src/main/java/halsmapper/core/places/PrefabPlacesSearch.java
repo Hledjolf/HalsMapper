@@ -96,6 +96,8 @@ public final class PrefabPlacesSearch implements Searches.PrefabSearch {
         private int next;
         private MatchJob matching;
         private List<Object> result;
+        /** A chunk was passed over because the prefabs' signatures are still being built, as they are for a while after start. */
+        private boolean tooSoon;
         /** The features found (without their floor spots yet), and each one's floor spot as it's worked out. */
         private List<PrefabFinder.Result> features;
         private List<Pos> floors;
@@ -154,6 +156,7 @@ public final class PrefabPlacesSearch implements Searches.PrefabSearch {
                         continue;
                     }
                     SignatureSet sigs = index.signatures();
+                    if (sigs == null) tooSoon = true;
                     if (sigs == null || !src.isLoaded(c[0], c[1])) {
                         next++;
                         continue;
@@ -214,6 +217,12 @@ public final class PrefabPlacesSearch implements Searches.PrefabSearch {
         @Override
         public java.util.function.Supplier<Object> computation() {
             return matching == null ? null : matching.computation();
+        }
+
+        /** With signatures missing the ground wasn't looked at: "not mapped yet", never "nothing matched" (PRO-005). */
+        @Override
+        public int surveyed() {
+            return tooSoon ? 0 : -1;
         }
 
         @Override

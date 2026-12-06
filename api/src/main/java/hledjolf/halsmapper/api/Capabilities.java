@@ -8,11 +8,13 @@ import java.util.List;
  * kinds answered now. {@code route}: {@code findRoute} answers. {@code marks}: {@code suggestMark} answers. Empty
  * lists mean notAvailable. From 1.1: {@code routeTrail} ({@code route.trail}): {@code findRoute}'s answers carry
  * {@link RouteResult#trail()}; {@code huntStarter}: the {@link Places#registerHuntStarter} slot exists. Both false
- * from a 1.0 install.
+ * from a 1.0 install. From Hal's Mapper 1.0.2: {@code spawners}, {@code "live"} when {@code findNearest} with
+ * {@code kind: spawner} reads the world's spawn markers itself; null before.
  */
 public record Capabilities(String contract, String version, boolean markers, String markersVague, List<String> sites,
                            boolean prefabs, List<String> describeSite, List<String> describeRoute,
-                           List<String> nearest, boolean route, boolean marks, boolean routeTrail, boolean huntStarter) {
+                           List<String> nearest, boolean route, boolean marks, boolean routeTrail, boolean huntStarter,
+                           String spawners) {
     public Capabilities {
         sites = List.copyOf(sites);
         describeSite = List.copyOf(describeSite);
@@ -23,6 +25,13 @@ public record Capabilities(String contract, String version, boolean markers, Str
     /** The same as {@link #routeTrail()}, under the name QuestGenerator 1.0.1 looks for (QG-D102). */
     public boolean trail() {
         return routeTrail;
+    }
+
+    /** As in 1.1: no {@code spawners}. */
+    public Capabilities(String contract, String version, boolean markers, String markersVague, List<String> sites,
+                        boolean prefabs, List<String> describeSite, List<String> describeRoute,
+                        List<String> nearest, boolean route, boolean marks, boolean routeTrail, boolean huntStarter) {
+        this(contract, version, markers, markersVague, sites, prefabs, describeSite, describeRoute, nearest, route, marks, routeTrail, huntStarter, null);
     }
 
     /** As in 1.0: no {@code route.trail}, no {@code huntStarter}. */

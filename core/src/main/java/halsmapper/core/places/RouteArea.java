@@ -32,6 +32,7 @@ final class RouteArea implements Stepper {
     private final NetworkSiteSearch.Cache cache;
     private final NetworkParams params;
     private final Surveys surveys;
+    private final int margin;
     private final Survey survey;
     private Network net;
     private AreaJob area;
@@ -41,6 +42,13 @@ final class RouteArea implements Stepper {
 
     RouteArea(ChunkSource world, WorldPos from, String toSiteId, WorldPos to, NetworkSiteSearch.Cache cache,
               NetworkParams params, Surveys surveys) {
+        this(world, from, toSiteId, to, cache, params, surveys, MARGIN);
+    }
+
+    /** {@code margin}: blocks around the box of both ends. */
+    RouteArea(ChunkSource world, WorldPos from, String toSiteId, WorldPos to, NetworkSiteSearch.Cache cache,
+              NetworkParams params, Surveys surveys, int margin) {
+        this.margin = margin;
         this.world = world;
         this.from = from;
         this.to = to;
@@ -70,11 +78,11 @@ final class RouteArea implements Stepper {
     }
 
     private int lo(int a, int b) {
-        return Math.floorDiv(Math.min(a, b) - MARGIN, world.sectionSize());
+        return Math.floorDiv(Math.min(a, b) - margin, world.sectionSize());
     }
 
     private int hi(int a, int b) {
-        return Math.floorDiv(Math.max(a, b) + MARGIN, world.sectionSize());
+        return Math.floorDiv(Math.max(a, b) + margin, world.sectionSize());
     }
 
     @Override

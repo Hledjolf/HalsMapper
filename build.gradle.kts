@@ -2,7 +2,7 @@
 // core/ and api/ are plain Java compiled for Java 17; adapters/hytale/ is the Hytale plugin on Java 25.
 plugins { base }
 
-val releaseVersion = "1.0.1"
+val releaseVersion = "1.0.2"
 
 // ---- Dev build version (MOD-FOLDER-STANDARD.md 1.28, "Dev builds"), after CommandDeck's and SpellCrafter's.
 // An unreleased build is <releaseVersion>+dev.<commit count>, worked out from git when the build runs; nothing is

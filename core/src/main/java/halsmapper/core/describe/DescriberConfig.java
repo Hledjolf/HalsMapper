@@ -30,17 +30,22 @@ public final class DescriberConfig {
     public int poolMinCells = 4;
     public int poolScore = 6;
     public int lavaMultiplier = 3;
-    /** A furnishing class scores this plus its count. */
-    public int furnishingBase = 4;
+    /** Glowing things under cover score this many times more. */
+    public int glowMultiplier = 3;
+    /** Visible features said in a place, and inside a prefab. */
+    public int maxFeatures = 3;
+    public int maxFeaturesInPrefab = 2;
+    /** Which kinds of fact come first (V1.1 §4.1, "The ranking"); one that isn't listed comes last. */
+    public java.util.List<String> tiers = java.util.List.of("landmark", "prefab", "eyecatch", "pool", "furnishing", "block", "spawner");
     /** Spawners (operators and quests only). */
     public int spawnerScore = 5;
     /** Facts named after the shape. */
     public int maxFacts = 2;
     /**
-     * A fact a neighbouring node shares (within one edge) keeps this percentage of its score (V1.1 section 4.1, "Different from
-     * its neighbours": x0.25). 1.0.1: "copper ore and cobwebs" in every chamber of a cave.
+     * A fact a neighbouring node shares (within one edge) comes after every one that isn't shared (V1.1 section 4.1,
+     * "Different from its neighbours"): "copper ore and cobwebs" in every chamber of a cave says nothing. 0 turns it off.
      */
-    public int neighbourSharedPercent = 25;
+    public int neighbourRule = 1;
 
     public static DescriberConfig defaults() {
         return new DescriberConfig();
@@ -54,12 +59,33 @@ public final class DescriberConfig {
             String k = e.getKey();
             if (k.equals("schema") || k.equals("about")) continue;
             Object v = e.getValue();
+            if (k.equals("tiers")) {
+                c.tiers = tiers(v);
+                continue;
+            }
             if (!(v instanceof Long)) throw new Json.ParseException(k + " must be a whole number");
             long n = (Long) v;
             if (n < 0 || n > 1000000) throw new Json.ParseException(k + " out of range");
             if (!c.set(k, (int) n)) throw new Json.ParseException("unknown describer setting " + k);
         }
         return c;
+    }
+
+    private static java.util.List<String> tiers(Object v) {
+        java.util.List<Object> l = Json.arr(v);
+        if (l == null) throw new Json.ParseException("tiers must be a list");
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (Object o : l) {
+            if (!DescriberConfig.defaults().tiers.contains(o) || out.contains(o)) throw new Json.ParseException("unknown or repeated tier " + o);
+            out.add((String) o);
+        }
+        return out;
+    }
+
+    /** A tier's place in the order; the last for one that isn't listed. */
+    public int tier(String name) {
+        int i = tiers.indexOf(name);
+        return i < 0 ? tiers.size() : i;
     }
 
     private boolean set(String k, int n) {
@@ -78,10 +104,12 @@ public final class DescriberConfig {
             case "poolMinCells": poolMinCells = n; return true;
             case "poolScore": poolScore = n; return true;
             case "lavaMultiplier": lavaMultiplier = n; return true;
-            case "furnishingBase": furnishingBase = n; return true;
+            case "glowMultiplier": glowMultiplier = n; return true;
+            case "maxFeatures": maxFeatures = n; return true;
+            case "maxFeaturesInPrefab": maxFeaturesInPrefab = n; return true;
             case "spawnerScore": spawnerScore = n; return true;
             case "maxFacts": maxFacts = n; return true;
-            case "neighbourSharedPercent": neighbourSharedPercent = n; return true;
+            case "neighbourRule": neighbourRule = n; return true;
             default: return false;
         }
     }
