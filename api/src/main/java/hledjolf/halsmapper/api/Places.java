@@ -81,4 +81,23 @@ public interface Places {
 
     /** Frees the slot when {@code starter} is the registered one; otherwise nothing. Contract 1.1. */
     default void unregisterHuntStarter(HuntStarter starter) {}
+
+    /**
+     * Contract §5c (proposed for 1.2; from Hal's Mapper 1.1): every placement the world generator put down with any part
+     * in a chunk, and their parents. Results: {@link PollResult#placements()}. {@code notAvailable} where the generator
+     * can't be asked (a world from the newer generator, or reading switched off); {@code none} where it placed nothing.
+     * Check {@link Capabilities#placements()} first: an install without it doesn't know the handle.
+     */
+    default Handle placements(String world, int chunkX, int chunkZ) {
+        return new Handle("placements:notAvailable");
+    }
+
+    /**
+     * Contract §5c: every placement with any part within {@code radius} blocks (at most 256) of {@code near}, across, and
+     * their parents, even beyond {@code radius}. About 5,000 fall within 256 blocks, most of them trees: filter by prefab.
+     * Otherwise as {@link #placements(String, int, int)}.
+     */
+    default Handle placementsNear(Pos near, int radius) {
+        return new Handle("placements:notAvailable");
+    }
 }

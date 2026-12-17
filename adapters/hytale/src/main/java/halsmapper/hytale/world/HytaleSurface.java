@@ -2,9 +2,9 @@ package halsmapper.hytale.world;
 
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.worldgen.IWorldGen;
-import com.hypixel.hytale.server.worldgen.chunk.ChunkGenerator;
-import com.hypixel.hytale.server.worldgen.chunk.ZoneBiomeResult;
-import com.hypixel.hytale.server.worldgen.container.UniquePrefabContainer;
+import com.hypixel.hytale.builtin.worldgen.chunk.ChunkGenerator;
+import com.hypixel.hytale.builtin.worldgen.chunk.ZoneBiomeResult;
+import com.hypixel.hytale.builtin.worldgen.container.UniquePrefabContainer;
 import halsmapper.core.directions.SurfaceSource;
 import halsmapper.core.directions.WorldSurface;
 import halsmapper.core.geom.Pos;
@@ -98,7 +98,7 @@ public final class HytaleSurface implements SurfaceSource {
             int kx = Math.floorDiv(x, CELL), kz = Math.floorDiv(z, CELL);
             int cx = kx * CELL + CELL / 2, cz = kz * CELL + CELL / 2;
             try {
-                f = gen.execute(seed, (s, g) -> g.getZoneBiomeResultAt(s, cx, cz));
+                f = GameWork.bound(gen, () -> gen.getZoneBiomeResultAt(seed, cx, cz));
             } catch (Exception e) {
                 cells.put(key, new String[0]);
                 return true;
@@ -141,7 +141,7 @@ public final class HytaleSurface implements SurfaceSource {
         long now = System.nanoTime();
         if (pendingLandmarks == null) {
             try {
-                pendingLandmarks = gen.execute(seed, (s, g) -> g.getUniquePrefabs(s));
+                pendingLandmarks = GameWork.bound(gen, () -> gen.getUniquePrefabs(seed));
             } catch (Exception e) {
                 landmarks = new ArrayList<>();
                 return true;
@@ -176,7 +176,7 @@ public final class HytaleSurface implements SurfaceSource {
         try {
             CompletableFuture<ZoneBiomeResult> f = pending.remove(key);
             pendingSince.remove(key);
-            if (f == null) f = gen.execute(seed, (s, g) -> g.getZoneBiomeResultAt(s, cx, cz));
+            if (f == null) f = GameWork.bound(gen, () -> gen.getZoneBiomeResultAt(seed, cx, cz));
             f.get(5, TimeUnit.SECONDS);
             c = cellOf(f);
         } catch (Exception e) {
@@ -203,7 +203,7 @@ public final class HytaleSurface implements SurfaceSource {
         try {
             CompletableFuture<UniquePrefabContainer.UniquePrefabEntry[]> f = pendingLandmarks;
             pendingLandmarks = null;
-            if (f == null) f = gen.execute(seed, (s, g) -> g.getUniquePrefabs(s));
+            if (f == null) f = GameWork.bound(gen, () -> gen.getUniquePrefabs(seed));
             return landmarksOf(f.get(10, TimeUnit.SECONDS));
         } catch (Exception e) {
             // No landmarks: the planner uses terrain features and bearings.

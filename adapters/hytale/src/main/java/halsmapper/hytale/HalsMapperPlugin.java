@@ -106,8 +106,10 @@ public final class HalsMapperPlugin extends JavaPlugin {
         for (String problem : problems) warn(problem);
         String build = HytaleServer.class.getPackage() == null ? null : HytaleServer.class.getPackage().getImplementationVersion();
         Mapper m = new Mapper(settings, tables, lang, build == null ? "unknown" : build, data, this::warn);
-        Sidecars.read(m.describer(), this::info, this::warn);
+        m.version = getManifest().getVersion().toString();
+        Sidecars.read(m.describer(), m.landmarks.rules, this::info, this::warn);
         m.useRunner(pickRunner());
+        new Knowledge(m).install(m.siteDescriber, this::info);
         // Every none or failed answer to another mod, one line (HM-D045).
         m.places.log = this::info;
         m.hunts = new Hunts(m, this::warn);
@@ -120,8 +122,8 @@ public final class HalsMapperPlugin extends JavaPlugin {
             for (World w : u.getWorlds().values()) addProvider(w);
         }
         long stepNanos = 1_000_000_000L / TickingThread.TPS;
-        if (ticker == null) ticker = HytaleServer.SCHEDULED_EXECUTOR.scheduleAtFixedRate(this::tick, stepNanos, stepNanos, TimeUnit.NANOSECONDS);
-        HytaleServer.SCHEDULED_EXECUTOR.execute(this::readPrefabs);
+        if (ticker == null) ticker = halsmapper.hytale.world.GameWork.scheduler().scheduleAtFixedRate(this::tick, stepNanos, stepNanos, TimeUnit.NANOSECONDS);
+        halsmapper.hytale.world.GameWork.scheduler().execute(this::readPrefabs);
         int tall = 0;
         StringBuilder tallSome = new StringBuilder();
         for (int bi = 0; bi < tables.blocks.size(); bi++) {
@@ -285,6 +287,8 @@ public final class HalsMapperPlugin extends JavaPlugin {
             // Hunts tick once a second, outside the lock: they hop onto each world's thread themselves.
             if (tick % TickingThread.TPS == 0 && m.hunts != null) m.hunts.tick();
             if (tick % TickingThread.TPS == 0) refreshMarkers();
+            // Whole columns where a player's view reaches, once a second (Hytale 0.8.1 loads a sphere of sections; CD-271).
+            if (tick % TickingThread.TPS == 0) m.columnsTick();
             // The background survey's heartbeat, every 5 seconds (it hops onto each world's thread too).
             if (tick % (TickingThread.TPS * 5L) == 0) m.surveyTick();
         } catch (Throwable e) {

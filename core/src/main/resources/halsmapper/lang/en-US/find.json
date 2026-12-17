@@ -6,6 +6,7 @@
   "find.spawner.marker": "Spawn marker: {what}",
   "find.spawner.block": "Spawner block: {what}",
   "find.spawner.prefab": "Prefab spawner: {what}",
+  "find.spawner.suppressed": "{label} (suppressed)",
   "find.mob": "{role} ({n})",
   "find.level": "level {k} of {n}",
   "find.notLoaded": "{n} chunks not loaded",

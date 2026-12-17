@@ -9,5 +9,6 @@
   "Main": "halsmapper.hytale.HalsMapperPlugin",
   "ServerVersion": "*",
   "IncludesAssetPack": true,
-  "Dependencies": { "Hledjolf:CommandDeck": ">=1.3.0" }
+  "Dependencies": { "Hledjolf:CommandDeck": ">=1.3.0" },
+  "OptionalDependencies": { "Hledjolf:KnowItAll": "*", "Hledjolf:CustomAffordances": "*", "Hledjolf:Proscenium": "*" }
 }

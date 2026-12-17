@@ -10,11 +10,24 @@ extensions.configure<JavaPluginExtension> {
     toolchain.languageVersion.set(JavaLanguageVersion.of(25))
 }
 
+// Other mods' APIs, compile-only and never bundled: each is an optional dependency, used only from one bridge class that is
+// touched once that mod is loaded. CommandDeck's events and conditions (1.4.1), KnowItAll's api (its newest build),
+// CustomAffordances' (its frozen playtest jars, inside the mod jar) and Proscenium's. A property overrides each path.
+fun newest(dir: String, prefix: String): String =
+    rootProject.file(dir).listFiles { f -> f.name.startsWith(prefix) && f.name.endsWith(".jar") }?.maxByOrNull { it.lastModified() }?.path
+        ?: rootProject.file(dir).resolve("$prefix-missing.jar").path
+val commandDeckJar = (findProperty("commandDeckJar") as String?) ?: rootProject.file("../CommandDeck/release/1.4.1/CommandDeck-1.4.1.jar").path
+val knowItAllApiJar = (findProperty("knowItAllApiJar") as String?) ?: newest("../KnowItAll/api/build/libs", "api-1.0.0+dev")
+val customAffordancesJar = (findProperty("customAffordancesJar") as String?) ?: newest("../CustomAffordances/playtest/jars", "CustomAffordances-")
+val prosceniumApiJar = (findProperty("prosceniumApiJar") as String?) ?: newest("../Proscenium/api/build/libs", "api-1.0.0+dev")
+val otherMods = files(commandDeckJar, knowItAllApiJar, customAffordancesJar, prosceniumApiJar)
+
 dependencies {
     "implementation"(project(":core"))
     "implementation"(project(":api"))
     "compileOnly"(project(":workstub"))
     "compileOnly"(files(hytaleServerJar))
+    "compileOnly"(otherMods)
     "testImplementation"(project(":workstub"))
     "testImplementation"(files(hytaleServerJar))
 }
@@ -82,7 +95,11 @@ val checkJarContents = tasks.register("checkJarContents") {
             Regex("""questgenerator/([a-z0-9-]+\.json)?"""),
             // QuestGenerator 1.0.1's template for the Treasure Map (QG-D102).
             Regex("""questgenerator/templates/([a-z0-9-]+\.json)?"""),
+            // Hal's Mapper 1.1's showcase quests (V1.2 §2.10).
+            Regex("""questgenerator/quests/([a-z0-9-]+\.json)?"""),
             Regex("""generousoperator/(catalog\.json)?"""),
+            // CustomAffordances' bound rule for "An Old Map" (CA-D061), loaded by CommandDeck 1.4.2's content loader.
+            Regex("""sidecars/(customaffordances\.rules/(old-map\.json)?)?"""),
         ) + (if (withPlaytest) listOf(Regex("""playtest/([a-z0-9][a-z0-9-]*\.md)?""")) else emptyList()) +
             (if (rootVersion.contains("+dev")) listOf(Regex("""build\.json""")) else emptyList())
         val bad = mutableListOf<String>()

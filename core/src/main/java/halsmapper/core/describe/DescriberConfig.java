@@ -34,6 +34,12 @@ public final class DescriberConfig {
     public int glowMultiplier = 3;
     /** Visible features said in a place, and inside a prefab. */
     public int maxFeatures = 3;
+    /** Ore by visible faces (V1.1 §4.3.9 item 4): up to this many is "a little", from {@link #oreVeins} "veins of". */
+    public int oreLittle = 3;
+    public int oreVeins = 12;
+    /** A kind with a seen block this near the eye scores {@link #nearMultiplier} times as much, within its tier (§4.3.9 item 5). */
+    public int nearBlocks = 4;
+    public int nearMultiplier = 2;
     public int maxFeaturesInPrefab = 2;
     /** Which kinds of fact come first (V1.1 §4.1, "The ranking"); one that isn't listed comes last. */
     public java.util.List<String> tiers = java.util.List.of("landmark", "prefab", "eyecatch", "pool", "furnishing", "block", "spawner");
@@ -106,6 +112,10 @@ public final class DescriberConfig {
             case "lavaMultiplier": lavaMultiplier = n; return true;
             case "glowMultiplier": glowMultiplier = n; return true;
             case "maxFeatures": maxFeatures = n; return true;
+            case "oreLittle": oreLittle = n; return true;
+            case "oreVeins": oreVeins = n; return true;
+            case "nearBlocks": nearBlocks = n; return true;
+            case "nearMultiplier": nearMultiplier = n; return true;
             case "maxFeaturesInPrefab": maxFeaturesInPrefab = n; return true;
             case "spawnerScore": spawnerScore = n; return true;
             case "maxFacts": maxFacts = n; return true;

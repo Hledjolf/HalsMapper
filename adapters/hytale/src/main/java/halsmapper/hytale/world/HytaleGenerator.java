@@ -84,7 +84,7 @@ public final class HytaleGenerator implements GeneratorSource {
         long seed = world.getWorldConfig().getSeed();
         CompletableFuture<GeneratedChunk> f;
         try {
-            f = gen.generate((int) seed, ChunkUtil.indexChunk(cx, cz), cx, cz, null, idx -> 0f);
+            f = GameWork.submit(gen.generate((int) seed, ChunkUtil.indexChunk(cx, cz), cx, cz));
         } catch (RuntimeException e) {
             return -1;
         }
@@ -119,7 +119,7 @@ public final class HytaleGenerator implements GeneratorSource {
         Holder<ChunkStore>[] sections = g.getSections();
         BaselineColumn col = BaselineColumn.ready(cx, cz);
         for (int s = 0; s < HytaleChunks.sectionCount(); s++) {
-            int sy = ChunkUtil.MIN_SECTION + s;
+            int sy = s;
             GeneratedChunkSection sec = chunk.getSection(s);
             FluidSection fs0 = sections == null || s >= sections.length || sections[s] == null ? null
                 : sections[s].getComponent(FluidSection.getComponentType());

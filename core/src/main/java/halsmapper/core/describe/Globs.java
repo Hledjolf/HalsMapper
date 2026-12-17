@@ -47,7 +47,7 @@ final class Globs<T> {
         T v = exact.get(k);
         if (v == null) {
             for (String p : patterns) {
-                if (matches(p, k)) {
+                if (fits(p, k)) {
                     v = values.get(p);
                     break;
                 }
@@ -58,7 +58,7 @@ final class Globs<T> {
         return v;
     }
 
-    static boolean matches(String pattern, String s) {
+    static boolean fits(String pattern, String s) {
         int p = 0, i = 0, star = -1, mark = 0;
         while (i < s.length()) {
             if (p < pattern.length() && pattern.charAt(p) == '*') {

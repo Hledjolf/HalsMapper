@@ -7,14 +7,19 @@ import halsmapper.core.world.WorldView;
  * Whether one cell can be seen from another (V1.1 §4.3.2): a straight line between their middles, through cells that
  * don't block movement. The two cells themselves may be anything. Unknown cells block.
  */
-final class Sight {
+public final class Sight {
     private Sight() {}
 
     /** How far a thing can be and still be described. */
-    static final int REACH = 24;
+    public static final int REACH = 24;
 
-    static boolean clear(WorldView v, Pos a, Pos b) {
-        if (a.dist2(b) > (long) REACH * REACH) return false;
+    public static boolean clear(WorldView v, Pos a, Pos b) {
+        return clear(v, a, b, REACH);
+    }
+
+    /** The same, out to {@code reach} blocks. */
+    public static boolean clear(WorldView v, Pos a, Pos b, int reach) {
+        if (a.dist2(b) > (long) reach * reach) return false;
         int x = a.x, y = a.y, z = a.z;
         int dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
         int sx = Integer.signum(dx), sy = Integer.signum(dy), sz = Integer.signum(dz);

@@ -2,8 +2,8 @@ package halsmapper.hytale.world;
 
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.worldgen.IWorldGen;
-import com.hypixel.hytale.server.worldgen.chunk.ChunkGenerator;
-import com.hypixel.hytale.server.worldgen.chunk.ZoneBiomeResult;
+import com.hypixel.hytale.builtin.worldgen.chunk.ChunkGenerator;
+import com.hypixel.hytale.builtin.worldgen.chunk.ZoneBiomeResult;
 import halsmapper.core.network.SurfaceZones;
 
 import java.util.HashMap;
@@ -50,7 +50,7 @@ public final class HytaleZones implements SurfaceZones {
         if (f == null) {
             if (pending.size() > 1024) sweep(now);
             try {
-                f = gen.execute(seed, (s, g) -> g.getZoneBiomeResultAt(s, x, z));
+                f = GameWork.bound(gen, () -> gen.getZoneBiomeResultAt(seed, x, z));
             } catch (Exception e) {
                 return UNKNOWN;
             }

@@ -29,6 +29,8 @@ public final class WorldState {
     public final Inventory inventory;
     public final HytaleGenerator generator;
     public final HytaleEntities entities;
+    /** Loads the rest of each column a player's view reaches (Hytale 0.8.1 loads a sphere; CD-271). */
+    public final halsmapper.hytale.world.WholeColumns columns;
     /** Chunks whose prefab hits are known (matched since the last change); the hits live in the inventory. */
     private final Set<Long> prefabsMatched = new HashSet<>();
     /** The node map, surveyed in the background (V1.1 §2.9). */
@@ -45,6 +47,7 @@ public final class WorldState {
         this.inventory.setBuild(chunks.build());
         this.generator = new HytaleGenerator(world);
         this.entities = new HytaleEntities(world);
+        this.columns = new halsmapper.hytale.world.WholeColumns(world);
         Survey.Settings ss = new Survey.Settings();
         ss.playerRadius = settings.surveyPlayerRadius;
         ss.anchorRadius = settings.surveyAnchorRadius;
@@ -117,8 +120,19 @@ public final class WorldState {
         }
     }
 
-    /** The chunk's prefab hits, or null when they aren't known. */
+    /** The generator reader's placements as hits (V1.1 §2.9.11 e); set by the mapper. Null answers fall back to matching. */
+    volatile java.util.function.BiFunction<Integer, Integer, List<PrefabHit>> placed;
+
+    /**
+     * The chunk's prefab hits, or null when they aren't known. Where the generator reader has asked the chunk, its
+     * placements; else what block matching found.
+     */
     public List<PrefabHit> prefabHits(int cx, int cz) {
+        java.util.function.BiFunction<Integer, Integer, List<PrefabHit>> f = placed;
+        if (f != null) {
+            List<PrefabHit> p = f.apply(cx, cz);
+            if (p != null) return p;
+        }
         if (!prefabsMatched.contains(Inventory.chunkKey(cx, cz))) return null;
         boolean stale = false;
         for (int sy = chunks.minSection(); sy <= chunks.maxSection() && !stale; sy++) stale = chunks.changedSince(cx, sy, cz);

@@ -28,7 +28,28 @@ public final class Eyecatch {
         public boolean trap;
         /** Counts toward mossy walls. */
         public boolean moss;
+        /** A state in a variant's key ({@code ..._State_Definitions_Open}) to the word said for it; null for none. */
+        public Map<String, String> states;
+        /** From this many in the viewer's space, a kind is said by {@link #manyWords} ("thick with cobwebs"; §4.3.9). */
+        public int manyAt = MANY_AT;
+        /** Null: "{plural} everywhere". */
+        public String manyWords;
     }
+
+    /** Where "many" starts when an entry doesn't say. */
+    public static final int MANY_AT = 15;
+
+    /** What marks a state variant's key (probe P16): {@code *<Block>_State_Definitions_<State>}. */
+    static final String STATE = "_State_Definitions_";
+
+    /** The state a block key names, or null: "Open" for {@code *Furniture_Village_Coffin_State_Definitions_Open}. */
+    public static String state(String key) {
+        int i = key.indexOf(STATE);
+        return i < 0 ? null : key.substring(i + STATE.length());
+    }
+
+    /** A state named this never glows (an unlit torch). */
+    public static final String OFF = "Off";
 
     /** A thing of this weight or less is clutter, not decoration. */
     public static final int CLUTTER_WEIGHT = 1;
@@ -72,6 +93,28 @@ public final class Eyecatch {
                 case "one": out.one = flag(key, v); break;
                 case "trap": out.trap = flag(key, v); break;
                 case "moss": out.moss = flag(key, v); break;
+                case "many": {
+                    Map<String, Object> mm = Json.obj(v);
+                    if (mm == null) throw bad(key, "many must be an object with at and words");
+                    for (Map.Entry<String, Object> x : mm.entrySet()) {
+                        if (x.getKey().equals("at")) {
+                            if (!(x.getValue() instanceof Long) || (Long) x.getValue() < 2) throw bad(key, "many.at must be a whole number from 2");
+                            out.manyAt = (int) (long) (Long) x.getValue();
+                        } else if (x.getKey().equals("words")) {
+                            out.manyWords = text(key, x.getValue());
+                        } else {
+                            throw bad(key, "unknown setting many." + x.getKey());
+                        }
+                    }
+                    break;
+                }
+                case "states": {
+                    Map<String, Object> st = Json.obj(v);
+                    if (st == null) throw bad(key, "states must be an object of state to word");
+                    out.states = new java.util.LinkedHashMap<>();
+                    for (Map.Entry<String, Object> s : st.entrySet()) out.states.put(s.getKey(), text(key, s.getValue()));
+                    break;
+                }
                 default: throw bad(key, "unknown setting " + e.getKey());
             }
         }
@@ -92,10 +135,11 @@ public final class Eyecatch {
         return new Json.ParseException("eyecatch entry " + key + ": " + why);
     }
 
-    /** The entry for a block, or null. A key's own entry beats its class's. */
+    /** The entry for a block, or null. A key's own entry beats its class's. A state variant is looked up as its block. */
     public Entry of(BlockInfo b) {
         if (b == null) return null;
-        Entry e = keys.get(b.key);
+        int s = b.key.indexOf(STATE);
+        Entry e = keys.get(s < 0 ? b.key : b.key.substring(0, s));
         return e != null ? e : classes.get(b.cls.id());
     }
 }

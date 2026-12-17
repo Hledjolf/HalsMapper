@@ -29,6 +29,8 @@ public final class SpawnerRecord {
     public final String npc;
     /** Respawn time in seconds; -1 when not readable. */
     public final int respawnSeconds;
+    /** A spawn marker some suppressor silences now (read live, never saved; V1.1 §2.9.10). */
+    public boolean suppressed;
 
     public SpawnerRecord(Kind kind, String id, Pos pos, String npc, int respawnSeconds) {
         this.kind = kind;

@@ -12,6 +12,7 @@
     "Soil_Gravel_Mossy*": "mossy gravel",
     "Soil_Sand*": "sand",
     "Soil_Snow*": "snow",
+    "Soil_Snow_Brick*": "snow brick",
     "Soil_Pebbles*": "pebbles",
     "Soil_Leaves*": "fallen leaves",
     "Soil_Needles*": "pine needles",
@@ -24,10 +25,17 @@
     "Rock_Crystal_*": "",
     "Rock_Gem_*": "",
     "Ore_*": "",
-    "Ore_*_Cracked": "cracked rock",
+    "Ore_*_Cracked": "",
     "Furniture_*": "",
     "Deco_*": "",
     "Bench_*": "",
-    "Plant_Moss_*": "moss"
+    "Plant_Moss_*": "moss",
+    "Plant_Moss_Wall_*": "",
+    "Plant_Moss_Cave_*": "",
+    "Plant_Vine_Wall*": "",
+    "Plant_Vine": "",
+    "Plant_Vine_Jungle": "",
+    "Plant_Crop_Mushroom_Block*": "",
+    "Plant_Crop_Mushroom_Block_*_Mycelium": "mycelium"
   }
 }

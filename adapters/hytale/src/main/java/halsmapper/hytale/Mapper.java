@@ -66,6 +66,16 @@ public final class Mapper {
     /** Treasure hunts (V1.2 §2); set by the plugin at boot. */
     public volatile Hunts hunts;
     private final Map<String, WorldState> worlds = new LinkedHashMap<>();
+    /** The world census (operators). */
+    public final Census census = new Census(this);
+    /** {@code describeSite}'s describer, for signs of life and names (Knowledge). */
+    public NetworkSiteDescriber siteDescriber;
+    /** Landmarks at levels 2 and 3, per world. */
+    public final Landmarks landmarks = new Landmarks(this);
+    /** Reading the generator's placements (V1.1 §2.9.11). */
+    public final Generator generator = new Generator(this);
+    /** Hal's Mapper's own version, from its manifest; set by the plugin. */
+    public volatile String version = "unknown";
     private final Path dataFolder;
     private final Consumer<String> warn;
     private volatile WorkRunner runner;
@@ -80,6 +90,8 @@ public final class Mapper {
         this.dataFolder = dataFolder;
         this.warn = warn;
         this.files = new FileStore(this::worldFolder, warn);
+        generator.configure(dataFolder);
+        landmarks.configure(dataFolder);
         this.icons = Resources.markerIcons();
         String fam = Resources.text("halsmapper/prefabfamilies.json");
         if (fam != null) families.load(fam);
@@ -118,7 +130,8 @@ public final class Mapper {
             WorldState s = world(world);
             return s == null ? new LinkedHashMap<>() : s.inventory.exposedAround(x, z, NetworkSiteDescriber.REGION_CHUNKS);
         };
-        places.setSiteDescriber(new NetworkSiteDescriber(networks, langs, regions, surveys, describer(), new PrefabIndex()));
+        siteDescriber = new NetworkSiteDescriber(networks, langs, regions, surveys, describer(), new PrefabIndex());
+        places.setSiteDescriber(siteDescriber);
         places.setPrefabSearch(new PrefabPlacesSearch(new PrefabIndex()));
         // describeRoute (V1.2): shares the network cache with the site search, so a found site routes at once.
         places.setRouteDescriber(new NetworkRouteDescriber(networks, params, langs, (world, x, z) -> new LinkedHashMap<>(), surveys));
@@ -276,6 +289,11 @@ public final class Mapper {
      * submit a background job when there's work and none is running.
      */
     public void surveyTick() {
+        try {
+            generator.tick();
+        } catch (RuntimeException e) {
+            warn.accept("generator: " + e);
+        }
         if (!settings.survey) return;
         List<WorldState> states;
         synchronized (lock) {
@@ -287,7 +305,25 @@ public final class Mapper {
         }
     }
 
+    /** Once a second: each world's {@link halsmapper.hytale.world.WholeColumns} round, on its thread. */
+    public void columnsTick() {
+        List<WorldState> states;
+        synchronized (lock) {
+            states = new ArrayList<>(worlds.values());
+        }
+        for (WorldState s : states) {
+            s.world.execute(() -> {
+                try {
+                    s.columns.round();
+                } catch (RuntimeException e) {
+                    warn.accept("whole columns, " + s.name + ": " + e);
+                }
+            });
+        }
+    }
+
     private void surveyOnWorld(WorldState s) {
+        landmarks.round(s);
         List<halsmapper.core.geom.Pos> players = new ArrayList<>();
         for (com.hypixel.hytale.server.core.universe.PlayerRef p : Universe.get().getPlayers()) {
             if (p.getWorldUuid() == null || !p.getWorldUuid().equals(s.world.getWorldConfig().getUuid())) continue;
@@ -354,6 +390,10 @@ public final class Mapper {
         return c;
     }
 
+    void warn(String text) {
+        warn.accept(text);
+    }
+
     public List<String> problems() {
         return problems;
     }
@@ -378,6 +418,11 @@ public final class Mapper {
         return f;
     }
 
+    /** The worlds Hal's Mapper knows. Under the lock. */
+    public List<String> worldNames() {
+        return new ArrayList<>(worlds.keySet());
+    }
+
     /** The world's state, made on first use; null when there's no such world. Call under the lock. */
     public WorldState world(String name) {
         WorldState s = worlds.get(name);
@@ -386,6 +431,8 @@ public final class Mapper {
         World w = u == null ? null : u.getWorld(name);
         if (w == null) return null;
         s = new WorldState(w, new HytaleChunks(w, tables, build), settings.cacheMegabytes * 1024L * 1024L, networkParams, settings);
+        // Prefabs come from the generator's own record where it has been asked (V1.1 §2.9.11 e).
+        s.placed = (cx, cz) -> generator.hits(name, cx, cz);
         worlds.put(name, s);
         loadSurvey(s);
         // The world's own markers (design V1.0 §6), merged into the one book the map provider and API use.
@@ -408,6 +455,7 @@ public final class Mapper {
 
     /** Saves a world's changed inventory regions and drops its state (the world is closing). Under the lock. */
     public void closeWorld(String name) {
+        generator.close(name);
         WorldState s = worlds.remove(name);
         if (s != null) {
             // Records waiting on a region that wasn't read yet: read it now, so they're written with it.
@@ -436,6 +484,8 @@ public final class Mapper {
             saveSurvey(s, b);
         }
         if (hunts != null) hunts.saveAll(b);
+        landmarks.save(b);
+        generator.save(b);
         // Each world's markers in its own folder; the plugin's file keeps the id counter (and markers of a world
         // whose folder isn't known, which shouldn't happen).
         java.util.Set<String> written = new java.util.TreeSet<>();
@@ -550,7 +600,7 @@ public final class Mapper {
 
     /** Installs the {@code halsmapper.places} factory (contract §2). */
     public void installApi() {
-        HalsMapperApi.install(modId -> new PlacesBridge(lock, places, modId, this::drainPlaces));
+        HalsMapperApi.install(modId -> new PlacesBridge(lock, places, modId, this::drainPlaces, generator, System::currentTimeMillis));
     }
 
     // ---------------------------------------------------------------------------------------------------

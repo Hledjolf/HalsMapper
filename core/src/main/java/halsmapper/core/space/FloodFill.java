@@ -40,6 +40,17 @@ public final class FloodFill {
             return this;
         }
 
+        /**
+         * Lets the fill start where a viewer stands above the ground: on a roof or a temple's top the terrain is far below
+         * (roofs don't count as ground), and the 3-block limit left no space at all (hm-1-1: nothing said on a temple roof).
+         */
+        public Options standingAt(Heights h, Pos at) {
+            int g = h.ground(at.x, at.z);
+            // Only when the viewer stands above the usual limit; head room included.
+            if (g != Heightmap.NONE && g != Heightmap.UNKNOWN) maxAboveGround = Math.max(maxAboveGround, at.y - g + 1);
+            return this;
+        }
+
         public Options filter(Filter f) {
             filter = f;
             return this;

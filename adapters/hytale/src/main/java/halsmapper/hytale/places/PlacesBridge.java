@@ -11,6 +11,8 @@ import hledjolf.halsmapper.api.MarkerInfo;
 import hledjolf.halsmapper.api.MarkerRequest;
 import hledjolf.halsmapper.api.MarkerResult;
 import hledjolf.halsmapper.api.NearestResult;
+import halsmapper.core.placements.Placement;
+import hledjolf.halsmapper.api.PlacementResult;
 import hledjolf.halsmapper.api.Places;
 import hledjolf.halsmapper.api.Progress;
 import hledjolf.halsmapper.api.PollResult;
@@ -36,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 
 /**
@@ -51,16 +54,62 @@ public final class PlacesBridge implements Places {
     private final ModPlaces places;
     private final BiConsumer<PlacesCore, String> afterCall;
     private final Map<String, Kind> kinds = new HashMap<>();
+    private final PlacementSource source;
+    /** Contract §5c's handles, kept here: the core never sees them. */
+    private final Map<String, Asked> asked = new LinkedHashMap<>();
+    private long nextAsk = 1;
+    private final java.util.function.LongSupplier clock;
+
+    /** Where the generator's placements come from (contract §5c): {@code halsmapper.hytale.Generator}. */
+    public interface PlacementSource {
+        /** False when reading the generator is switched off: {@code capabilities().placements} is then false. */
+        boolean reading();
+
+        /** What has any part in a chunk; completes with null where it can't be answered. */
+        CompletableFuture<List<Placement>> in(String world, int cx, int cz);
+
+        /** Everything within {@code radius} across, and their parents; completes with null where it can't be answered. */
+        CompletableFuture<List<Placement>> near(String world, halsmapper.core.geom.Pos at, int radius);
+    }
+
+    /** A {@code placements} or {@code placementsNear} call. */
+    private static final class Asked {
+        final String world;
+        final CompletableFuture<List<Placement>> answer;
+        final long started;
+        long done = -1;
+
+        Asked(String world, CompletableFuture<List<Placement>> answer, long started) {
+            this.world = world;
+            this.answer = answer;
+            this.started = started;
+        }
+    }
+
+    /** Handles of §5c start with this. */
+    static final String ASKED = "placements:";
+    /** A §5c answer is kept this long after it's done (contract §1.2). */
+    static final long KEEP_MS = 60_000;
+    /** And a §5c call that hasn't answered by then ends {@code failed: timeout} (contract §1.2). */
+    static final long LONGEST_MS = 5 * 60_000;
 
     /**
      * @param afterCall run (under the lock) after every call that may start work, with the world the call named: the
      *                  plugin drains the core's jobs into that world's work there
      */
     public PlacesBridge(Object lock, PlacesCore core, String modId, BiConsumer<PlacesCore, String> afterCall) {
+        this(lock, core, modId, afterCall, null, System::currentTimeMillis);
+    }
+
+    /** With the generator's placements (contract §5c); {@code source} may be null. */
+    public PlacesBridge(Object lock, PlacesCore core, String modId, BiConsumer<PlacesCore, String> afterCall,
+                        PlacementSource source, java.util.function.LongSupplier clock) {
         this.lock = lock;
         this.core = core;
         this.places = core.bind(modId);
         this.afterCall = afterCall;
+        this.source = source;
+        this.clock = clock;
     }
 
     // ---------------------------------------------------------------------------------------------------
@@ -160,7 +209,35 @@ public final class PlacesBridge implements Places {
             strings(m.get("describeSite")), strings(m.get("describeRoute")), strings(m.get("nearest")),
             Boolean.TRUE.equals(m.get("route")), Boolean.TRUE.equals(m.get("marks")),
             Boolean.TRUE.equals(m.get("route.trail")), Boolean.TRUE.equals(m.get("huntStarter")),
-            m.get("spawners") == null ? null : str(m.get("spawners")));
+            m.get("spawners") == null ? null : str(m.get("spawners")), Boolean.TRUE.equals(m.get("placements")));
+    }
+
+    /**
+     * The answer to a §5c call: each placement once, then any parent not already in it, so every {@code parent} is an
+     * index into the same list.
+     */
+    static List<PlacementResult> placementResults(String world, List<Placement> found) {
+        List<Placement> all = new ArrayList<>();
+        Map<Placement, Integer> index = new java.util.IdentityHashMap<>();
+        for (Placement p : found) {
+            for (Placement q = p; q != null && !index.containsKey(q); q = q.parent) {
+                index.put(q, all.size());
+                all.add(q);
+            }
+        }
+        List<PlacementResult> out = new ArrayList<>(all.size());
+        for (Placement p : all) {
+            List<PlacementResult.ColumnShift> shifts = new ArrayList<>();
+            List<int[]> cs = p.columnShifts;
+            if (cs != null) {
+                for (int[] s : cs) shifts.add(new PlacementResult.ColumnShift(s[0], s[1], s[2]));
+            }
+            out.add(new PlacementResult(p.prefab, new Pos(world, p.origin.x, p.origin.y, p.origin.z), p.yaw, false,
+                p.parent == null ? null : index.get(p.parent),
+                new Pos(world, p.bounds.minX, p.bounds.minY, p.bounds.minZ), new Pos(world, p.bounds.maxX, p.bounds.maxY, p.bounds.maxZ),
+                p.fitted, shifts, p.underground, p.integrity, p.locale));
+        }
+        return out;
     }
 
     static Object siteRef(SiteRef s) {
@@ -287,7 +364,10 @@ public final class PlacesBridge implements Places {
     @Override
     public Capabilities capabilities() {
         synchronized (lock) {
-            return capabilities(places.capabilities());
+            Map<String, Object> m = new LinkedHashMap<>(places.capabilities());
+            // Contract §5c (proposed for 1.2): the generator's placements, from Hal's Mapper 1.1.
+            m.put("placements", source != null && source.reading());
+            return capabilities(m);
         }
     }
 
@@ -387,9 +467,69 @@ public final class PlacesBridge implements Places {
     }
 
     @Override
+    public Handle placements(String world, int chunkX, int chunkZ) {
+        synchronized (lock) {
+            return ask(world, source == null || world == null ? null : source.in(world, chunkX, chunkZ));
+        }
+    }
+
+    @Override
+    public Handle placementsNear(Pos near, int radius) {
+        synchronized (lock) {
+            if (radius < 0 || radius > halsmapper.hytale.Generator.FURTHEST) return refused("radius");
+            if (near == null || near.world() == null) return refused("near");
+            return ask(near.world(), source == null ? null
+                : source.near(near.world(), new halsmapper.core.geom.Pos(near.x(), near.y(), near.z()), radius));
+        }
+    }
+
+    /** A §5c handle; {@code answer} null means notAvailable. */
+    private Handle ask(String world, CompletableFuture<List<Placement>> answer) {
+        long now = clock.getAsLong();
+        asked.values().removeIf(a -> a.done >= 0 && now - a.done > KEEP_MS);
+        if (asked.size() > 4096) asked.clear();
+        String id = ASKED + nextAsk++;
+        asked.put(id, new Asked(world, answer == null || (source != null && !source.reading()) ? null : answer, now));
+        return new Handle(id);
+    }
+
+    private Handle refused(String field) {
+        String id = ASKED + nextAsk++ + ":" + field;
+        return new Handle(id);
+    }
+
+    private PollResult pollAsked(String id) {
+        int bad = id.indexOf(':', ASKED.length());
+        if (bad >= 0) return new PollResult(PollStatus.FAILED, null, "badArgument", id.substring(bad + 1));
+        Asked a = asked.get(id);
+        if (a == null) return new PollResult(PollStatus.FAILED, null, "badArgument", "handle");
+        long now = clock.getAsLong();
+        if (a.answer == null) return new PollResult(PollStatus.NOT_AVAILABLE, null, null, null);
+        if (!a.answer.isDone()) {
+            if (now - a.started > LONGEST_MS) {
+                asked.remove(id);
+                return new PollResult(PollStatus.FAILED, null, "timeout", null);
+            }
+            return PollResult.pending();
+        }
+        if (a.done < 0) a.done = now;
+        List<Placement> found;
+        try {
+            found = a.answer.getNow(null);
+        } catch (RuntimeException e) {
+            asked.remove(id);
+            return new PollResult(PollStatus.FAILED, null, "internal", null);
+        }
+        if (found == null) return new PollResult(PollStatus.NOT_AVAILABLE, null, null, null);
+        if (found.isEmpty()) return new PollResult(PollStatus.NONE, null, null, null, null, PollResult.NOTHING_MATCHED, 100);
+        return new PollResult(PollStatus.OK, placementResults(a.world, found), null, null);
+    }
+
+    @Override
     public PollResult poll(Handle handle) {
         synchronized (lock) {
             String id = handle == null ? null : handle.id();
+            if (id != null && id.startsWith(ASKED)) return pollAsked(id);
             Answer a = places.poll(id);
             PollStatus st = status(a.status);
             Object result = st == PollStatus.OK ? result(kinds.get(id), a.result) : null;
@@ -418,6 +558,10 @@ public final class PlacesBridge implements Places {
     public void cancel(Handle handle) {
         synchronized (lock) {
             if (handle == null) return;
+            if (handle.id() != null && handle.id().startsWith(ASKED)) {
+                asked.remove(handle.id());
+                return;
+            }
             places.cancel(handle.id());
             kinds.remove(handle.id());
         }

@@ -56,6 +56,7 @@ public final class SpawnerFinder implements Finder {
             for (SpawnerRecord sp : l) {
                 String what = sp.npc != null ? sp.npc : Names.readable(sp.id);
                 String label = lang.get("find.spawner." + sp.kind.id, "what", what);
+                if (sp.suppressed) label = lang.get("find.spawner.suppressed", "label", label);
                 rows.add(FinderRow.of(q, size, lang, sp.id, label, sp.pos, 1, false));
             }
         }

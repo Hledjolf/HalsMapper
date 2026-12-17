@@ -186,6 +186,9 @@ public final class HmCommand extends AbstractAsyncCommand {
             case "route": route(m, c, words); return;
             case "network": network(m, c, words); return;
             case "scan": scan(m, c, words); return;
+            case "census": census(m, c, words); return;
+            case "landmarks": landmarks(m, c, words); return;
+            case "generator": generator(m, c, words); return;
             case "hunt": hunt(m, c, words); return;
             case "map": MapCommand.run(this, m, c, words); return;
             default: help(m, c);
@@ -318,6 +321,41 @@ public final class HmCommand extends AbstractAsyncCommand {
     /** The Treasure Hunt quest, shipped in this jar for the Quest Generator. */
     public static final String TREASURE_HUNT_QUEST = "Hledjolf:HalsMapper/treasure-hunt";
 
+    /**
+     * Starts the Treasure Map for a player with no one at a command line (the bookshelf's folded map): the registered hunt
+     * starter first, else QuestGenerator's {@code quest start} from the console. Null when it started, else why not.
+     */
+    public static String startTreasureMap(Mapper m, String playerUuid, String mode) {
+        com.hypixel.hytale.server.core.universe.PlayerRef p;
+        try {
+            p = com.hypixel.hytale.server.core.universe.Universe.get().getPlayer(java.util.UUID.fromString(playerUuid));
+        } catch (IllegalArgumentException e) {
+            p = null;
+        }
+        if (p == null) return "that player isn't online";
+        hledjolf.halsmapper.api.HuntStarter s;
+        synchronized (m.lock) {
+            String o = m.places.huntStarter.owner();
+            if (o != null && !pluginEnabled(o)) m.places.huntStarter.dropOwner(o);
+            Object held = m.places.huntStarter.get();
+            s = held instanceof hledjolf.halsmapper.api.HuntStarter ? (hledjolf.halsmapper.api.HuntStarter) held : null;
+        }
+        if (s != null) {
+            try {
+                hledjolf.halsmapper.api.StartResult r = s.startHunt(playerUuid, mode);
+                if (r != null && r.started()) return null;
+                return r != null && r.message() != null && !r.message().isEmpty() ? r.message() : "the Treasure Map didn't start";
+            } catch (RuntimeException | LinkageError e) {
+                m.places.log.accept("the hunt starter threw " + e);
+                return "the Treasure Map didn't start";
+            }
+        }
+        if (!questGeneratorLoaded()) return "the Treasure Map needs the Quest Generator";
+        com.hypixel.hytale.server.core.command.system.CommandManager.get().handleCommand(
+            com.hypixel.hytale.server.core.console.ConsoleSender.INSTANCE, "quest start " + TREASURE_HUNT_QUEST + " " + p.getUsername() + " " + mode);
+        return null;
+    }
+
     /** A starter that takes longer than this counts as not started (contract 1.1, section 6c). */
     static final long STARTER_LIMIT_MS = 1000;
 
@@ -390,6 +428,9 @@ public final class HmCommand extends AbstractAsyncCommand {
             c.tell("cmd.help.route");
             c.tell("cmd.help.network");
             c.tell("cmd.help.scan");
+            c.tell("cmd.help.census");
+            c.tell("cmd.help.landmarks");
+            c.tell("cmd.help.generator");
             c.tell("cmd.help.hunt");
             c.tell("cmd.help.map");
         }
@@ -811,7 +852,13 @@ public final class HmCommand extends AbstractAsyncCommand {
     }
 
     private void describe(Mapper m, Caller c) {
+        // A first look at a spot can take a few seconds: past one, say so (V1.1 §4.3.9 item 7).
+        java.util.concurrent.atomic.AtomicBoolean said = new java.util.concurrent.atomic.AtomicBoolean();
+        halsmapper.hytale.world.GameWork.scheduler().schedule(() -> c.world.execute(() -> {
+            if (!said.get()) c.tell("cmd.describe.looking");
+        }), 1, java.util.concurrent.TimeUnit.SECONDS);
         poll(m, c, "describe", places -> places.describeSite(WorldPos.of(c.world.getName(), c.pos).toJson(), "detailed", c.id.toString()), result -> {
+            said.set(true);
             Map<?, ?> r = (Map<?, ?>) result;
             Map<?, ?> t = (Map<?, ?>) r.get("text");
             c.say(String.valueOf(t.get("text")));
@@ -962,6 +1009,107 @@ public final class HmCommand extends AbstractAsyncCommand {
             c.tell("cmd.network.wrote", "name", name, "nodes", net.nodeCount(), "chambers", chambers, "edges", net.edgeCount(),
                 "kb", text.getBytes(StandardCharsets.UTF_8).length / 1024);
         });
+    }
+
+    /** {@code /hm landmarks [radius]}: the landmarks at levels 2 and 3 near you, with their names (operators). */
+    private void landmarks(Mapper m, Caller c, List<String> words) {
+        if (!c.op) {
+            c.tell("cmd.landmarks.opsOnly");
+            return;
+        }
+        Integer r = words.size() > 1 ? Args.number(words.get(1)) : null;
+        int radius = r == null ? 256 : Math.max(16, Math.min(r, 2048));
+        synchronized (m.lock) {
+            halsmapper.core.landmarks.LandmarkBook book = m.landmarks.book(c.world.getName());
+            List<halsmapper.core.landmarks.Landmark> near = book.near(c.pos, radius, 2);
+            c.tell("cmd.landmarks.title", "n", near.size(), "radius", radius, "total", book.all().size());
+            for (halsmapper.core.landmarks.Landmark l : near.subList(0, Math.min(20, near.size()))) {
+                int dx = l.pos.x - c.pos.x, dz = l.pos.z - c.pos.z;
+                c.tell("cmd.landmarks.row", "name", halsmapper.core.landmarks.LandmarkBook.words(l.name(), c.lang), "level", l.level,
+                    "distance", (int) Math.round(Math.sqrt((double) dx * dx + (double) dz * dz)),
+                    "dir", c.lang.get("dir." + halsmapper.core.geom.Compass.POINTS[halsmapper.core.geom.Compass.point(halsmapper.core.geom.Compass.heading(dx, dz))]),
+                    "x", l.pos.x, "y", l.pos.y, "z", l.pos.z, "seen", book.hasSeen(c.id.toString(), l.id) ? c.lang.get("cmd.landmarks.seen") : "");
+            }
+        }
+    }
+
+    /** {@code /hm generator status} and {@code /hm generator here [radius]} (V1.1 section 2.9.11 h, operators). */
+    private void generator(Mapper m, Caller c, List<String> words) {
+        if (!c.op) {
+            c.tell("cmd.generator.opsOnly");
+            return;
+        }
+        String what = words.size() > 1 ? words.get(1).toLowerCase(Locale.ROOT) : "";
+        if (what.equals("status")) {
+            for (String line : m.generator.status()) c.say(line);
+            return;
+        }
+        if (!what.equals("here")) {
+            c.tell("cmd.generator.usage");
+            return;
+        }
+        Integer r = words.size() > 2 ? Args.number(words.get(2)) : null;
+        int radius = r == null ? 32 : Math.max(0, Math.min(r, halsmapper.hytale.Generator.FURTHEST));
+        String world = c.world.getName();
+        String why = m.generator.cannot(world);
+        if (why != null) {
+            c.tell("cmd.generator.cannot", "why", why);
+            return;
+        }
+        c.tell("cmd.generator.asking", "radius", radius);
+        m.generator.near(world, c.pos, radius).thenAccept(found -> c.world.execute(() -> {
+            if (found == null) {
+                c.tell("cmd.generator.cannot", "why", m.generator.cannot(world) == null ? "the generator failed" : m.generator.cannot(world));
+                return;
+            }
+            List<halsmapper.core.placements.Placement> shown = new java.util.ArrayList<>();
+            int scenery = 0;
+            for (halsmapper.core.placements.Placement p : found) {
+                if (halsmapper.core.placements.Placement.scenery(p.prefab)) scenery++;
+                else shown.add(p);
+            }
+            c.tell("cmd.generator.title", "n", shown.size(), "radius", radius, "scenery", scenery);
+            for (halsmapper.core.placements.Placement p : shown.subList(0, Math.min(16, shown.size()))) {
+                Double integrity = m.generator.integrity(world, p);
+                c.tell("cmd.generator.row", "indent", "  ".repeat(Math.min(4, p.depth())), "prefab", p.prefab, "x", p.origin.x, "y", p.origin.y, "z", p.origin.z,
+                    "yaw", p.yaw,
+                    "fitted", p.fitted ? c.lang.get("cmd.generator.fitted", "shifts", p.columnShifts == null ? 0 : p.columnShifts.size()) : "",
+                    "underground", Boolean.TRUE.equals(p.underground) ? c.lang.get("cmd.generator.underground") : "",
+                    "integrity", integrity == null ? "" : c.lang.get("cmd.generator.integrity", "percent", Math.round(integrity * 100)));
+            }
+        }));
+    }
+
+    /** {@code /hm census <radius> [new]} and {@code /hm census stop} (V1.1 section 2.9.8). */
+    private void census(Mapper m, Caller c, List<String> words) {
+        if (!c.op) {
+            c.tell("cmd.census.opsOnly");
+            return;
+        }
+        String what = words.size() > 1 ? words.get(1).toLowerCase(Locale.ROOT) : "";
+        if (what.equals("stop")) {
+            c.tell(m.census.stop() ? "cmd.census.stopping" : "cmd.census.none");
+            return;
+        }
+        Integer r = Args.number(what);
+        boolean makeNew = words.size() > 2 && words.get(2).equalsIgnoreCase("new");
+        if (r == null || r < 1 || r > halsmapper.hytale.Census.MAX_RADIUS || (words.size() > 2 && !makeNew)) {
+            c.tell("cmd.census.usage", "max", halsmapper.hytale.Census.MAX_RADIUS);
+            return;
+        }
+        String no = m.census.start(c.world, Math.floorDiv(c.pos.x, 32), Math.floorDiv(c.pos.z, 32), r, makeNew, new halsmapper.hytale.Census.Listener() {
+            @Override
+            public void progress(int percent, int done, int total, long seconds) {
+                c.tell("cmd.census.progress", "percent", percent, "done", done, "total", total, "minutes", seconds / 60);
+            }
+
+            @Override
+            public void finished(java.nio.file.Path folder, int done, int absent, long seconds, boolean failed) {
+                c.tell(failed ? "cmd.census.failed" : "cmd.census.done", "done", done, "absent", absent, "minutes", seconds / 60, "folder", folder);
+            }
+        });
+        if (no == null) c.tell(makeNew ? "cmd.census.startedNew" : "cmd.census.started", "chunks", 4 * r * r);
+        else c.say(c.lang.get(no));
     }
 
     private void scan(Mapper m, Caller c, List<String> words) {

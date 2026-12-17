@@ -6,6 +6,7 @@ import com.hypixel.hytale.math.util.ChunkUtil;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.accessor.SectionReader;
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection;
+import com.hypixel.hytale.server.core.universe.world.chunk.section.EnvironmentSection;
 import com.hypixel.hytale.server.core.universe.world.chunk.section.FluidSection;
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
 import halsmapper.core.blocks.BlockTable;
@@ -41,6 +42,7 @@ public final class HytaleChunks implements ChunkSource {
     private final HytaleBlocks tables;
     private final String build;
     private SectionReader reader;
+    private final EnvironmentSection.ColumnRuns runs = new EnvironmentSection.ColumnRuns();
     private final Map<Long, Short> counters = new HashMap<>();
 
     public HytaleChunks(World world, HytaleBlocks tables, String build) {
@@ -69,22 +71,31 @@ public final class HytaleChunks implements ChunkSource {
 
     @Override
     public int minSection() {
-        return ChunkUtil.MIN_SECTION;
+        return 0;
     }
 
     @Override
     public int maxSection() {
-        return ChunkUtil.MIN_SECTION + SECTIONS - 1;
+        return SECTIONS - 1;
     }
 
     static long key(int cx, int sy, int cz) {
         return (((long) cx & 0x1fffff) << 42) | (((long) sy & 0x1fffff) << 21) | ((long) cz & 0x1fffff);
     }
 
-    /** P1: in memory exactly when {@code hasStorageInMemory} says so for any cell of the column. */
+    /**
+     * The whole column is in memory. Hytale 0.8.1 keeps sections, not columns: they load in a sphere around each player,
+     * so a column at the sphere's edge can be part there. The core reads a loaded column top to bottom, so a part column
+     * counts as not loaded, as an unloaded chunk did before.
+     */
     @Override
     public boolean isLoaded(int cx, int cz) {
-        return reader().hasStorageInMemory(cx * ChunkUtil.SIZE, ChunkUtil.MIN_SECTION * ChunkUtil.SIZE, cz * ChunkUtil.SIZE);
+        ChunkStore cs = world.getChunkStore();
+        for (int sy = 0; sy < SECTIONS; sy++) {
+            Ref<ChunkStore> ref = cs.getChunkSectionReference(cx, sy, cz);
+            if (ref == null || !ref.isValid()) return false;
+        }
+        return true;
     }
 
     private BlockSection blockSection(int cx, int sy, int cz) {
@@ -130,17 +141,43 @@ public final class HytaleChunks implements ChunkSource {
                 }
             }
         }
-        // Environments are per column in this generator; read at the section's lowest cell and copied up.
-        SectionReader r = reader();
-        int ox = cx * size, oy = sy * size, oz = cz * size;
-        for (int lz = 0; lz < size; lz++) {
-            for (int lx = 0; lx < size; lx++) {
-                int env = r.getEnvironment(ox + lx, oy, oz + lz);
-                if (env == 0) continue;
-                for (int ly = 0; ly < size; ly++) out.env[out.index(lx, ly, lz)] = env;
+        // Environments change with height inside a section (a meadow over a cave): each column's own runs. Until 1.1 the
+        // section's lowest cell stood for all of them, so ground in the middle of a section had the cave's.
+        EnvironmentSection envs = store.getComponent(ref, EnvironmentSection.getComponentType());
+        if (envs != null) {
+            for (int lz = 0; lz < size; lz++) {
+                for (int lx = 0; lx < size; lx++) {
+                    envs.readColumnRuns(lx, lz, runs);
+                    int y = 0;
+                    for (int r = 0; r < runs.getCount() && y < size; r++) {
+                        int env = runs.getEnvironmentId(r), top = Math.min(size - 1, runs.getMaxY(r));
+                        for (; y <= top; y++) out.env[out.index(lx, y, lz)] = env;
+                    }
+                }
             }
         }
         return true;
+    }
+
+    /**
+     * The game's environment id at a cell, read by height from its column's runs; null when its chunk isn't in
+     * memory. On the world's thread.
+     */
+    public String environmentAt(int x, int y, int z) {
+        int size = ChunkUtil.SIZE, cx = Math.floorDiv(x, size), cz = Math.floorDiv(z, size), sy = Math.floorDiv(y, size);
+        if (sy < minSection() || sy > maxSection() || !isLoaded(cx, cz)) return null;
+        ChunkStore cs = world.getChunkStore();
+        Ref<ChunkStore> ref = cs.getChunkSectionReference(cx, sy, cz);
+        if (ref == null || !ref.isValid()) return null;
+        EnvironmentSection envs = cs.getStore().getComponent(ref, EnvironmentSection.getComponentType());
+        if (envs == null) return null;
+        EnvironmentSection.ColumnRuns r = new EnvironmentSection.ColumnRuns();
+        envs.readColumnRuns(Math.floorMod(x, size), Math.floorMod(z, size), r);
+        int ly = Math.floorMod(y, size);
+        for (int i = 0; i < r.getCount(); i++) {
+            if (ly <= r.getMaxY(i)) return tables.environments.key(r.getEnvironmentId(i));
+        }
+        return null;
     }
 
     /**

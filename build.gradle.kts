@@ -2,7 +2,7 @@
 // core/ and api/ are plain Java compiled for Java 17; adapters/hytale/ is the Hytale plugin on Java 25.
 plugins { base }
 
-val releaseVersion = "1.0.2"
+val releaseVersion = "1.1.0"
 
 // ---- Dev build version (MOD-FOLDER-STANDARD.md 1.28, "Dev builds"), after CommandDeck's and SpellCrafter's.
 // An unreleased build is <releaseVersion>+dev.<commit count>, worked out from git when the build runs; nothing is
@@ -222,7 +222,7 @@ tasks.register("releaseCandidate") {
             |  "mod": "HalsMapper",
             |  "version": "$v",
             |  "game": "hytale",
-            |  "game_versions": ["0.7.7"],
+            |  "game_versions": ["0.8.1", "0.8.2"],
             |  "kind": "feature",
             |  "built": "$built",
             |  "commit": "$commit",
@@ -261,7 +261,8 @@ fun publishedSet(): List<File> =
     (publishedFiles + publicReadme).map { File(projectDir, it) }.filter { it.isFile } +
         publishedRoots.flatMap { r -> File(projectDir, r).walkTopDown().filter { it.isFile }.toList() }
 
-// checkNoPrivateRefs: no published file names the author, a path on the build machine or the session files.
+// checkNoPrivateRefs: no published file names the author, a path on the build machine, the session files or the
+// decision process.
 // The words are assembled from parts so this file does not match itself.
 val checkNoPrivateRefs = tasks.register("checkNoPrivateRefs") {
     group = "verification"
@@ -270,7 +271,10 @@ val checkNoPrivateRefs = tasks.register("checkNoPrivateRefs") {
     doLast {
         val words = listOf(Regex("""\b""" + "J" + """im\b""", RegexOption.IGNORE_CASE), Regex("lue" + "bke", RegexOption.IGNORE_CASE),
             Regex("""[A-Z]:[\\/](Tools|Users|GitHubRepos)""", RegexOption.IGNORE_CASE), Regex("""\b""" + "com" + """ms[\\/](inbox|outbox|archive)"""),
-            Regex("CLA" + """UDE\.md"""), Regex("PLAY" + """TEST\.md"""), Regex("@" + """gmail\.com""", RegexOption.IGNORE_CASE))
+            Regex("CLA" + """UDE\.md"""), Regex("PLAY" + """TEST\.md"""), Regex("@" + """gmail\.com""", RegexOption.IGNORE_CASE),
+            // How the mod is made, never in it: the uploader's pattern for the decision process.
+            Regex("rat" + "if", RegexOption.IGNORE_CASE), Regex("DECISIONS" + """\.jsonl""", RegexOption.IGNORE_CASE),
+            Regex("""\b[A-Z]{2,4}-D?""" + """C[0-9]{3}\b""", RegexOption.IGNORE_CASE))
         val textExt = setOf("java", "json", "md", "txt", "kts", "properties", "lang", "bat", "")
         val hits = publishedSet().filter { it.extension.lowercase() in textExt }.flatMap { f ->
             f.readLines(Charsets.UTF_8).withIndex().filter { (_, l) -> words.any { it.containsMatchIn(l) } }
@@ -320,12 +324,18 @@ val markReady = tasks.register("markReady") {
     dependsOn(readyJar, buildRecord)
     onlyIf { !isReleaseBuild }
     doLast {
+        // A ready build that's waiting to be played (status: ready) isn't replaced by the next version's.
+        val waiting = file("PLAY" + "TEST.md").takeIf { it.isFile }?.readLines()?.let { l ->
+            val ready = l.firstOrNull { it.startsWith("ready: ") }?.removePrefix("ready: ")?.trim()
+            if (l.firstOrNull()?.trim() == "status: ready" && ready != null && ready != "none" && ready.substringBefore('+') != releaseVersion) ready else null
+        }
         val testTasks = allprojects.flatMap { it.tasks.withType<Test>().toList() }
         val notRun = testTasks.filter { !gradle.taskGraph.hasTask(it) }
         val why = when {
             devDirty -> "uncommitted changes"
             devCommit == null -> "not a git checkout"
             testTasks.isEmpty() -> "no tests"
+            waiting != null -> "$waiting is waiting to be played, and it's another version's"
             notRun.isNotEmpty() -> "tests didn't run: " + notRun.joinToString(", ") { it.path }
             else -> null
         }

@@ -189,6 +189,98 @@ final class SelfTest {
             + " player(s); WorldMap thread alive";
     }
 
+    private void census(String arg) throws Exception {
+        String[] a = arg.split(",");
+        int cx = a.length > 2 ? Integer.parseInt(a[1].trim()) : 0, cz = a.length > 2 ? Integer.parseInt(a[2].trim()) : 0;
+        while (m.signatures() == null) Thread.sleep(500);
+        // "<r>,<cx>,<cz>,zones": no census, only which zone is where, every 512 blocks.
+        if (a.length > 3 && a[3].trim().equals("zones")) {
+            halsmapper.hytale.world.HytaleZones z = new halsmapper.hytale.world.HytaleZones(w);
+            java.util.TreeMap<String, Integer> n = new java.util.TreeMap<>();
+            for (int bz = -10240; bz <= 10240; bz += 512) {
+                StringBuilder row = new StringBuilder();
+                for (int bx = -10240; bx <= 10240; bx += 512) {
+                    String[] c;
+                    while ((c = z.zoneBiome(bx, bz)) == halsmapper.core.network.SurfaceZones.PENDING) Thread.sleep(1);
+                    n.merge(String.valueOf(c[0]), 1, Integer::sum);
+                    row.append(c[0] == null ? "?" : c[0].replace("Zone", "").replace("_Tier", ".").replace("Ocean", "O")).append(' ');
+                }
+                log.accept("CENSUS zones z " + bz + ": " + row);
+            }
+            log.accept("CENSUS zones " + n + " unique " + new halsmapper.hytale.world.HytaleCensus(w, false).unique());
+            return;
+        }
+        CompletableFuture<String> end = new CompletableFuture<>();
+        String no = onWorld(() -> m.census.start(w, cx, cz, Integer.parseInt(a[0].trim()), true, new Census.Listener() {
+            @Override
+            public void progress(int percent, int done, int total, long seconds) {
+                log.accept("CENSUS " + percent + "%, " + done + " of " + total + " chunks, " + seconds + " s");
+            }
+
+            @Override
+            public void finished(java.nio.file.Path folder, int done, int absent, long seconds, boolean failed) {
+                end.complete((failed ? "FAILED " : "done ") + done + " chunks, " + absent + " absent, " + seconds + " s, in " + folder);
+            }
+        }));
+        if (no != null) throw new IllegalStateException("census: " + m.lang.get(no));
+        log.accept("CENSUS " + end.get(4, TimeUnit.HOURS));
+    }
+
+    /**
+     * What a describe check's spot really has within 16 blocks, for triage: each ore, moss, web, root, cocoon and torch
+     * block type, how many, how many the eye sees, the nearest (blocks), and how high above the feet they are.
+     */
+    private String around(Pos at) {
+        halsmapper.core.world.WorldView v;
+        synchronized (m.lock) {
+            v = new halsmapper.core.world.WorldView(m.world(world).chunks);
+        }
+        Pos eye = at.offset(0, 1, 0);
+        halsmapper.core.space.Heights hs = new halsmapper.core.space.Heights(v);
+        boolean sky = hs.outside(at.x, at.y, at.z);
+        halsmapper.core.space.FloodFill.Options fo = new halsmapper.core.space.FloodFill.Options();
+        if (!sky) fo.filter((x, y, z) -> !hs.outside(x, y, z));
+        halsmapper.core.space.FloodFill.Result fill = halsmapper.core.space.FloodFill.fill(hs, at, fo);
+        StringBuilder head = new StringBuilder("sky " + sky + ", fill " + fill.size() + (fill.truncated ? " (cut)" : "") + " " + fill.bounds.min() + ".." + fill.bounds.max()
+            + ", ground here " + hs.ground(at.x, at.z) + "; in or by the fill:");
+        java.util.TreeMap<String, Integer> reached = new java.util.TreeMap<>();
+        for (Pos c : fill.cells) {
+            for (int[] d : new int[][] {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}) {
+                halsmapper.core.blocks.BlockInfo b = v.info(c.x + d[0], c.y + d[1], c.z + d[2]);
+                if (b == null || b.isAir()) continue;
+                if (b.key.startsWith("Ore_") || b.key.contains("Moss_Cave") || b.key.contains("SpiderWeb") || b.key.contains("Torch")) reached.merge(b.key, 1, Integer::sum);
+            }
+        }
+        head.append(' ').append(reached).append(" | ");
+        halsmapper.core.describe.Scene sc = new halsmapper.core.describe.Scene(hs, at, m.lang, m.describer());
+        while (!sc.step()) { }
+        head.append("scene: ").append(sc.trace()).append(" | ");
+        java.util.TreeMap<String, int[]> t = new java.util.TreeMap<>();
+        int r = 16;
+        for (int y = at.y - r; y <= at.y + r; y++) for (int z = at.z - r; z <= at.z + r; z++) for (int x = at.x - r; x <= at.x + r; x++) {
+            halsmapper.core.blocks.BlockInfo b = v.info(x, y, z);
+            if (b == null || b.isAir()) continue;
+            String k = b.key;
+            if (!(k.startsWith("Ore_") || k.contains("Moss_Cave") || k.contains("SpiderWeb") || k.contains("Roots") || k.contains("Cocoon") || k.contains("Torch"))) continue;
+            Pos p = new Pos(x, y, z);
+            int[] s = t.computeIfAbsent(k, q -> new int[] {0, 0, Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE});
+            s[0]++;
+            if (halsmapper.core.describe.Sight.clear(v, eye, p)) {
+                s[1]++;
+                s[2] = Math.min(s[2], (int) Math.round(Math.sqrt(p.dist2(eye))));
+            }
+            s[3] = Math.min(s[3], y - at.y);
+            s[4] = Math.max(s[4], y - at.y);
+        }
+        StringBuilder out = new StringBuilder(head);
+        for (Map.Entry<String, int[]> e : t.entrySet()) {
+            int[] s = e.getValue();
+            out.append(out.length() == head.length() ? "" : "; ").append(e.getKey()).append(' ').append(s[0]).append(" seen ").append(s[1])
+                .append(s[1] > 0 ? " nearest " + s[2] : "").append(" dy ").append(s[3]).append("..").append(s[4]);
+        }
+        return out.toString();
+    }
+
     /**
      * Test runs only ({@code -Dhalsmapper.describeCheck=<x>,<z>,<radius>}): what {@code /hm describe} says in the chambers
      * and tunnels nearest a point, asked as the command asks it, with a position and no site id (HM-D070). Lines start
@@ -206,6 +298,13 @@ final class SelfTest {
             for (String one : arg.split(";")) {
                 if (one.isBlank()) continue;
                 Pos at = walkEnd(one);
+                // The generator's own record of the prefabs here, asked first (V1.1 §2.9.11 e); else block matching answers.
+                try {
+                    List<halsmapper.core.placements.Placement> asked = m.generator.near(world, at, 48).get(180, TimeUnit.SECONDS);
+                    log.accept("DESCRIBECHECK   generator: " + (asked == null ? "can't be asked here" : asked.size() + " placements within 48; " + String.join(" | ", m.generator.status())));
+                } catch (java.util.concurrent.TimeoutException e) {
+                    log.accept("DESCRIBECHECK   generator: no answer in 180 s: " + String.join(" | ", m.generator.status()));
+                }
                 for (int round = 1; round <= 2; round++) {
                     long t0 = System.nanoTime();
                     PollResult res = await(p, p.describeSite(SiteRef.at(apiPos(at)), "detailed", null));
@@ -227,6 +326,7 @@ final class SelfTest {
                         return l.size() > 12 ? new ArrayList<>(l).subList(0, 12) + " and " + (l.size() - 12) + " more" : l.toString();
                     }
                 }));
+                log.accept("DESCRIBECHECK   around: " + onWorld(() -> around(at)));
             }
             return;
         }
@@ -264,7 +364,7 @@ final class SelfTest {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     final int fx = cx + dx, fz = cz + dz;
-                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz)))); loads.addAll(onWorld(() -> sections(cs, fx, fz)));
                 }
             }
             for (CompletableFuture<Ref<ChunkStore>> f : loads) f.get(120, TimeUnit.SECONDS);
@@ -361,7 +461,7 @@ final class SelfTest {
         for (int cx = ccx - 4; cx <= ccx + 4; cx++) {
             for (int cz = ccz - 4; cz <= ccz + 4; cz++) {
                 final int fx = cx, fz = cz;
-                loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz)))); loads.addAll(onWorld(() -> sections(cs, fx, fz)));
             }
         }
         for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
@@ -797,17 +897,12 @@ final class SelfTest {
             q.put("orSurface", true);
             // The chest's spot reads live blocks, as around a player: load and pin the area first (headless, nobody's
             // there and every cell reads as unknown), as huntCheck does.
-            ChunkStore cs = w.getChunkStore();
-            int ccx = Math.floorDiv(at.x, 32), ccz = Math.floorDiv(at.z, 32);
-            List<CompletableFuture<Ref<ChunkStore>>> loads = new ArrayList<>();
-            for (int cx = ccx - 4; cx <= ccx + 4; cx++) {
-                for (int cz = ccz - 4; cz <= ccz + 4; cz++) {
-                    final int fx = cx, fz = cz;
-                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
-                }
+            String vs = System.getProperty("halsmapper.viewSphere");
+            if (vs != null && !vs.isEmpty()) {
+                viewSphere(at, Integer.parseInt(vs.trim()));
+            } else {
+                loadAround(at);
             }
-            for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
-            onWorld(() -> keepLoaded(cs, true));
             long t0 = System.nanoTime();
             PollResult r = await(p, p.findSites(apiPos(at), q));
             StringBuilder b = new StringBuilder();
@@ -953,6 +1048,70 @@ final class SelfTest {
         return new Pos(x, onGround ? onWorld(() -> ground(x, z)) + 1 : Integer.parseInt(a[1].trim()), z);
     }
 
+    /**
+     * Test runs only ({@code -Dhalsmapper.viewSphere=<r>}): loads what Hytale 0.8.1 loads for a player standing at
+     * {@code at} with a view radius of r sections, a sphere of sections, and pins it. Then, unless
+     * {@code -Dhalsmapper.viewSphereFill=0}, runs {@link halsmapper.hytale.world.WholeColumns} for that sphere once a
+     * second for the rest of the run, as the plugin does for a real player (CD-271). Lines start "VIEWSPHERE".
+     */
+    private void viewSphere(Pos at, int r) throws Exception {
+        ChunkStore cs = w.getChunkStore();
+        com.hypixel.hytale.server.core.universe.world.storage.ViewSphere v =
+            new com.hypixel.hytale.server.core.universe.world.storage.ViewSphere(at.x >> 5, at.y >> 5, at.z >> 5, r * r);
+        List<CompletableFuture<Ref<ChunkStore>>> loads = new ArrayList<>();
+        List<int[]> cols = new ArrayList<>();
+        int sections = 0, top = halsmapper.hytale.world.HytaleChunks.SECTIONS - 1;
+        for (int cx = v.x() - r; cx <= v.x() + r; cx++) {
+            for (int cz = v.z() - r; cz <= v.z() + r; cz++) {
+                int h = v.columnHalfHeight(cx, cz);
+                if (h < 0) continue;
+                cols.add(new int[] {cx, cz});
+                final int fx = cx, fz = cz;
+                loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                for (int sy = Math.max(0, v.y() - h); sy <= Math.min(top, v.y() + h); sy++) {
+                    final int fy = sy;
+                    loads.add(onWorld(() -> cs.getChunkSectionReferenceAsync(fx, fy, fz)));
+                    sections++;
+                }
+            }
+        }
+        for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
+        onWorld(() -> keepLoaded(cs, true));
+        WorldState ws;
+        synchronized (m.lock) {
+            ws = m.world(world);
+        }
+        Supplier<Integer> whole = () -> {
+            int n = 0;
+            for (int[] c : cols) if (ws.chunks.isLoaded(c[0], c[1])) n++;
+            return n;
+        };
+        log.accept("VIEWSPHERE r " + r + " at section " + v.x() + "," + v.y() + "," + v.z() + ": " + cols.size() + " columns, "
+            + sections + " sections; whole columns " + onWorld(whole));
+        if ("0".equals(System.getProperty("halsmapper.viewSphereFill"))) return;
+        List<com.hypixel.hytale.server.core.universe.world.storage.ViewSphere> one = List.of(v);
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    onWorld(() -> {
+                        ws.columns.round(one);
+                        return null;
+                    });
+                    Thread.sleep(1000);
+                } catch (Exception e) {
+                    return;
+                }
+            }
+        }, "halsmapper-viewsphere");
+        t.setDaemon(true);
+        t.start();
+        long t0 = System.currentTimeMillis();
+        int n = 0;
+        while (System.currentTimeMillis() - t0 < 60_000 && (n = onWorld(whole)) < cols.size()) Thread.sleep(500);
+        log.accept("VIEWSPHERE whole columns " + n + " of " + cols.size() + " after " + (System.currentTimeMillis() - t0)
+            + " ms; " + ws.columns.loadedByUs() + " sections loaded to fill them");
+    }
+
     /** Loads and pins 9x9 chunks around a point: the chest's spot reads live blocks, as around a player. */
     private void loadAround(Pos at) throws Exception {
         ChunkStore cs = w.getChunkStore();
@@ -961,7 +1120,7 @@ final class SelfTest {
         for (int cx = ccx - 4; cx <= ccx + 4; cx++) {
             for (int cz = ccz - 4; cz <= ccz + 4; cz++) {
                 final int fx = cx, fz = cz;
-                loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz)))); loads.addAll(onWorld(() -> sections(cs, fx, fz)));
             }
         }
         for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
@@ -1012,15 +1171,32 @@ final class SelfTest {
 
     private final List<Ref<ChunkStore>> pinned = new ArrayList<>();
 
-    /** Adds or removes a keep-loaded hold on every pinned chunk. On the world's thread. Returns how many. */
+    /**
+     * Hytale 0.8.1 loads sections apart from their column, in a sphere around each player: with none, a column's sections
+     * are asked for one by one. On the world's thread.
+     */
+    private static List<CompletableFuture<Ref<ChunkStore>>> sections(ChunkStore cs, int cx, int cz) {
+        List<CompletableFuture<Ref<ChunkStore>>> out = new ArrayList<>();
+        for (int sy = 0; sy < halsmapper.hytale.world.HytaleChunks.SECTIONS; sy++) out.add(cs.getChunkSectionReferenceAsync(cx, sy, cz));
+        return out;
+    }
+
+    /** Adds or removes a keep-loaded hold on every pinned chunk and section. On the world's thread. Returns how many chunks. */
     private int keepLoaded(ChunkStore cs, boolean keep) {
         int n = 0;
         for (Ref<ChunkStore> r : pinned) {
             if (r == null || !r.isValid()) continue;
             WorldChunk c = cs.getStore().getComponent(r, WorldChunk.getComponentType());
-            if (c == null) continue;
-            if (keep) c.addKeepLoaded(); else c.removeKeepLoaded();
-            n++;
+            if (c != null) {
+                if (keep) c.addKeepLoaded(); else c.removeKeepLoaded();
+                n++;
+                continue;
+            }
+            com.hypixel.hytale.server.core.universe.world.chunk.section.ChunkSection s =
+                cs.getStore().getComponent(r, com.hypixel.hytale.server.core.universe.world.chunk.section.ChunkSection.getComponentType());
+            if (s != null) {
+                if (keep) s.addKeepLoaded(); else s.removeKeepLoaded();
+            }
         }
         return n;
     }
@@ -1067,6 +1243,12 @@ final class SelfTest {
                 describeCheck(dc);
                 return;
             }
+            // -Dhalsmapper.census=<radius>[,cx,cz]: a census of ground made new, as /hm census <radius> new does.
+            String cen = System.getProperty("halsmapper.census");
+            if (cen != null && !cen.isEmpty()) {
+                census(cen);
+                return;
+            }
             String wc = System.getProperty("halsmapper.walkCheck");
             if (wc != null && !wc.isEmpty()) {
                 walkCheck(wc);
@@ -1083,7 +1265,7 @@ final class SelfTest {
             for (int cx = -LOAD_RADIUS; cx <= LOAD_RADIUS; cx++) {
                 for (int cz = -LOAD_RADIUS; cz <= LOAD_RADIUS; cz++) {
                     final int fx = cx, fz = cz;
-                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
+                    loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz)))); loads.addAll(onWorld(() -> sections(cs, fx, fz)));
                 }
             }
             for (CompletableFuture<Ref<ChunkStore>> f : loads) pinned.add(f.get(120, TimeUnit.SECONDS));
@@ -1401,6 +1583,14 @@ final class SelfTest {
             expect(m.hunts.hunt(w, a.hunt.id) == null, "the hunt is still listed");
             return "hunt " + a.hunt.id + " at " + a.hunt.siteId + "; second start returned it; cleared by its key";
         });
+        // Hal's Mapper 1.1: landmarks at levels 2 and 3 around a stand-in player, their names, and the events' types.
+        check("landmarks", this::landmarks);
+        check("generator reader", this::generatorReader);
+        check("placements (contract 5c)", () -> placements(p));
+        if (m.landmarks.camps != null) check("camps for Proscenium", this::camps);
+        if (m.landmarks.camps != null && Knowledge.loaded("Hledjolf:KnowItAll")) check("one Field Notes entry per landmark place", this::oneEntry);
+        // A quest QuestGenerator loads but never offers says only "Not available on this server" in the Quest Log.
+        if (halsmapper.hytale.command.HmCommand.questGeneratorLoaded()) check("our quests are offered", this::questsOffered);
         // Contract "spawners: live" (QG-087): another mod's search finds what the world has, with no /hm find before it.
         // Last: it wakes a chunk, whose grass and water then change on their own.
         check("findNearest spawner", () -> spawners(p));
@@ -1474,6 +1664,191 @@ final class SelfTest {
             expect(halsmapper.core.places.Answer.NONE.equals(without.status), "with the marker gone: " + without.toJson());
             return "found the " + id + " placed beside it; none once it's gone";
         });
+    }
+
+    /** V1.1 §2.9.11: the placements around the centre, from our own reading of the generator; integrity where it's in memory. */
+    private String generatorReader() throws Exception {
+        System.gc();
+        Thread.sleep(500);
+        Runtime rt = Runtime.getRuntime();
+        log.accept("SELFTEST INFO heap after GC: " + (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024) + " MB used of " + rt.maxMemory() / (1024 * 1024) + " MB");
+        expect(m.generator.cannot(world) == null, "can't read: " + m.generator.cannot(world));
+        long t0 = System.nanoTime();
+        List<halsmapper.core.placements.Placement> found = m.generator.near(world, centre, 128).get(180, java.util.concurrent.TimeUnit.SECONDS);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        expect(found != null, "no answer");
+        expect(!found.isEmpty(), "nothing within 128 blocks");
+        int scenery = 0, children = 0, fitted = 0, under = 0, deepest = 0;
+        List<halsmapper.core.placements.Placement> tops = new ArrayList<>();
+        for (halsmapper.core.placements.Placement pl : found) {
+            if (halsmapper.core.placements.Placement.scenery(pl.prefab)) {
+                scenery++;
+                continue;
+            }
+            if (pl.parent != null) children++;
+            if (pl.fitted) fitted++;
+            if (Boolean.TRUE.equals(pl.underground)) under++;
+            deepest = Math.max(deepest, pl.depth());
+            expect(found.contains(pl.outermost()), "a parent is missing from the answer: " + pl.outermost());
+            if (pl.parent == null) tops.add(pl);
+        }
+        StringBuilder integ = new StringBuilder();
+        double best = -1;
+        int measured = 0;
+        for (halsmapper.core.placements.Placement pl : found) {
+            if (measured == 6) break;
+            Double v = onWorld(() -> m.generator.integrity(world, pl));
+            if (v == null) continue;
+            measured++;
+            best = Math.max(best, v);
+            integ.append(pl.prefab).append(String.format(" %.0f%%; ", v * 100));
+        }
+        String status = String.join(" | ", m.generator.status());
+        expect(!status.contains("another parent"), "children with another parent: " + status);
+        expect(measured == 0 || best >= 0.8, "integrity on fresh ground is low: " + integ);
+        return found.size() + " placements in " + ms + " ms (" + scenery + " scenery, " + tops.size() + " top, " + children + " children, deepest "
+            + deepest + ", " + fitted + " fitted, " + under + " underground); integrity " + (measured == 0 ? "not measured" : integ.toString()) + " | " + status;
+    }
+
+    private String camps() throws Exception {
+        Camps c = m.landmarks.camps;
+        // -Dhalsmapper.campsAt=x,y,z: a known camp, for its buildings inside (V1.1 2.9.11 f).
+        String at = System.getProperty("halsmapper.campsAt");
+        Pos where = centre;
+        if (at != null) {
+            String s = at.trim();
+            int a = s.indexOf(','), b2 = s.indexOf(',', a + 1);
+            where = new Pos(Integer.parseInt(s.substring(0, a).trim()), Integer.parseInt(s.substring(a + 1, b2).trim()),
+                Integer.parseInt(s.substring(b2 + 1).trim()));
+        }
+        final Pos here = where;
+        int asked = onWorld(() -> {
+            c.round(m.world(world), List.of(here));
+            int n = c.pending();
+            c.askAround(world, here, at != null ? 48 : 256, at != null ? 4 : 2);
+            return n;
+        });
+        long until = System.currentTimeMillis() + 60_000;
+        while (System.currentTimeMillis() < until && onWorld(() -> {
+            c.round(m.world(world), List.of());
+            return c.pending();
+        }) > 0) Thread.sleep(500);
+        return asked + " camp groups asked about; see the camp lines in the log; " + c.summary();
+    }
+
+    /**
+     * None of our quests is dormant except for a mod this server lacks: QuestGenerator's boot lines in its quests.log
+     * (a fresh run folder has only this boot's). "No binding for hytale" is a fault in our quest file.
+     */
+    private String questsOffered() throws Exception {
+        java.nio.file.Path f = java.nio.file.Path.of("mods", "Hledjolf_QuestGenerator", "quests.log");
+        expect(java.nio.file.Files.exists(f), "no " + f.toAbsolutePath());
+        List<String> dormant = new ArrayList<>(), fine = new ArrayList<>();
+        for (String l : java.nio.file.Files.readAllLines(f)) {
+            int i = l.indexOf("boot: dormant Hledjolf:HalsMapper/");
+            if (i < 0) continue;
+            String what = l.substring(i + "boot: dormant ".length());
+            // Reasons are joined by ", "; take out each "needs <mod>, which isn't installed" and see what's left.
+            String rest = what.substring(what.indexOf(": ") + 2);
+            for (int a = rest.indexOf("needs "); a >= 0; a = rest.indexOf("needs ")) {
+                int b = rest.indexOf(", which isn't installed", a);
+                if (b < 0) break;
+                rest = rest.substring(0, a) + rest.substring(b + ", which isn't installed".length());
+            }
+            if (rest.replace(",", "").isBlank()) fine.add(what);
+            else dormant.add(what);
+        }
+        expect(dormant.isEmpty(), "dormant: " + String.join(" | ", dormant));
+        return fine.isEmpty() ? "none dormant" : "dormant only for missing mods: " + String.join(" | ", fine);
+    }
+
+    /**
+     * V1.1 2.9.11 e (HM-D103): a landmark whose placement Proscenium registered keeps its locale, and a player who sees it
+     * has one entry in Field Notes, the place's, not ours. Rounds until some landmark is linked (or 90 s), then a stand-in
+     * player looks at it.
+     */
+    private String oneEntry() throws Exception {
+        long until = System.currentTimeMillis() + 90_000;
+        halsmapper.core.landmarks.Landmark linked = null;
+        while (linked == null && System.currentTimeMillis() < until) {
+            linked = onWorld(() -> {
+                for (Landmarks.Listener x : m.landmarks.listeners) x.round(world);
+                m.landmarks.camps.round(m.world(world), List.of());
+                synchronized (m.lock) {
+                    for (halsmapper.core.landmarks.Landmark l : m.landmarks.book(world).all()) if (l.locale != null && !l.destroyed) return l;
+                }
+                return null;
+            });
+            if (linked == null) Thread.sleep(1000);
+        }
+        int all, withPrefab;
+        synchronized (m.lock) {
+            all = m.landmarks.book(world).all().size();
+            withPrefab = (int) m.landmarks.book(world).all().stream().filter(l -> l.prefab != null).count();
+        }
+        expect(linked != null, "no landmark's placement has a Proscenium locale after 90 s (" + all + " landmarks, " + withPrefab + " from prefabs)");
+        final halsmapper.core.landmarks.Landmark l = linked;
+        String player = "selftest-fieldnotes";
+        Pos eye = l.bounds.isEmpty() ? l.pos.offset(0, 1, 0) : new Pos((l.bounds.minX + l.bounds.maxX) / 2, l.bounds.maxY + 2, (l.bounds.minZ + l.bounds.maxZ) / 2);
+        halsmapper.core.landmarks.LandmarkJob job = onWorld(() -> m.landmarks.job(m.world(world), List.of(player), List.of(eye)));
+        runJob("landmarks", job);
+        String place = halsmapper.hytale.bridge.KnowItAllBridge.placeSubject(l.locale), ours = halsmapper.hytale.bridge.KnowItAllBridge.subject(l.id);
+        boolean seen;
+        synchronized (m.lock) {
+            seen = m.landmarks.book(world).hasSeen(player, l.id);
+        }
+        expect(seen, l.id + " wasn't seen from " + eye);
+        // KnowItAll answers on a world's thread only (its notes are per world).
+        boolean onPlace = onWorld(() -> halsmapper.hytale.bridge.KnowItAllBridge.hasEntry(player, place));
+        boolean onOurs = onWorld(() -> halsmapper.hytale.bridge.KnowItAllBridge.hasEntry(player, ours));
+        expect(onPlace && !onOurs, "entries: place " + onPlace + ", ours " + onOurs);
+        return l.prefab + " at " + l.pos + " is " + place + "; seen: one entry, the place's";
+    }
+
+    /** Contract 5c through the API: everything near the centre, each parent an index into the same answer. */
+    private String placements(Places p) throws Exception {
+        expect(p.capabilities().placements(), "capabilities().placements is false");
+        PollResult r = await(p, p.placementsNear(apiPos(centre), 64));
+        expect(r.status() == PollStatus.OK, r.status() + " " + r.reason() + " " + r.field());
+        List<hledjolf.halsmapper.api.PlacementResult> l = r.placements();
+        int children = 0, located = 0;
+        for (hledjolf.halsmapper.api.PlacementResult e : l) {
+            if (e.parent() != null) {
+                children++;
+                expect(e.parent() >= 0 && e.parent() < l.size(), "parent " + e.parent() + " outside the answer of " + l.size());
+            }
+            if (e.locale() != null) located++;
+        }
+        PollResult c = await(p, p.placements(world, centre.x >> 5, centre.z >> 5));
+        expect(c.status() == PollStatus.OK || c.status() == PollStatus.NONE, "chunk: " + c.status() + " " + c.reason());
+        PollResult far = p.poll(p.placementsNear(apiPos(centre), 300));
+        expect(far.status() == PollStatus.FAILED && "radius".equals(far.field()), "radius 300: " + far.status());
+        return l.size() + " within 64 (" + children + " with a parent, " + located + " with a locale); the centre's chunk "
+            + (c.status() == PollStatus.OK ? c.placements().size() : 0) + "; radius 300 refused";
+    }
+
+    private String landmarks() throws Exception {
+        halsmapper.core.landmarks.LandmarkJob job = onWorld(() -> m.landmarks.job(m.world(world), List.of("selftest-player"), List.of(centre.offset(0, 1, 0))));
+        runJob("landmarks", job);
+        String out = onWorld(() -> {
+            synchronized (m.lock) {
+                halsmapper.core.landmarks.LandmarkBook b = m.landmarks.book(world);
+                StringBuilder s = new StringBuilder(b.all().size() + " landmarks: ");
+                int n = 0;
+                for (halsmapper.core.landmarks.Landmark l : b.near(centre, 2048, 2)) {
+                    if (n++ == 5) break;
+                    s.append(halsmapper.core.landmarks.LandmarkBook.words(l.name(), m.lang)).append(" (").append(l.level).append(", ")
+                        .append((int) Math.sqrt((double) l.pos.dist2(centre))).append(" m)").append(b.hasSeen("selftest-player", l.id) ? " seen" : "").append("; ");
+                }
+                expect(!b.all().isEmpty(), "no landmark around the centre");
+                return s.toString();
+            }
+        });
+        java.util.Set<String> types = new java.util.TreeSet<>();
+        for (var t : hledjolf.events.api.Events.lookup().types()) types.add(t.type());
+        expect(types.contains("halsmapper.described") && types.contains("halsmapper.landmark_seen"), "event types " + types);
+        expect(halsmapper.hytale.bridge.EventsBridge.refusals == 0, "CommandDeck refused " + halsmapper.hytale.bridge.EventsBridge.refusals + " of the conditions");
+        return out + "events registered";
     }
 
     private halsmapper.core.places.Answer askSpawners() {

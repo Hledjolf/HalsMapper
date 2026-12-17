@@ -1,0 +1,57 @@
+{
+  "format": "questgenerator.quests",
+  "format_version": "1.1",
+  "kind": "quest",
+  "id": "what-you-remember",
+  "type": "side",
+  "title": "halsmapper.quest.remember.title",
+  "summary": "halsmapper.quest.remember.summary",
+  "showcase": { "kind": "integration", "with": ["Hledjolf:KnowItAll"] },
+  "zone": 1,
+  "band": "errand",
+  "scope": { "progress": "personal" },
+  "availability": { "start": "offer", "repeat": "always" },
+  "steps": [
+    {
+      "id": "find",
+      "objectives": [
+        { "type": "wait", "until": { "type": "halsmapper.landmark_seen", "within": 30 },
+          "show": "halsmapper.quest.remember.find.show", "hint": "halsmapper.quest.remember.find.hint" }
+      ],
+      "journal": "halsmapper.quest.remember.find"
+    },
+    {
+      "id": "describe",
+      "requires": { "type": "step", "step": "find", "is": "complete" },
+      "objectives": [
+        { "type": "wait", "until": { "type": "halsmapper.described", "landmark": "any", "within": 30 },
+          "show": "halsmapper.quest.remember.describe.show", "hint": "halsmapper.quest.remember.describe.hint" }
+      ],
+      "journal": "halsmapper.quest.remember.describe"
+    },
+    {
+      "id": "signs",
+      "requires": { "type": "step", "step": "describe", "is": "complete" },
+      "objectives": [
+        { "type": "wait", "until": { "type": "halsmapper.described", "signs": "any", "within": 30 },
+          "show": "halsmapper.quest.remember.signs.show", "hint": "halsmapper.quest.remember.signs.hint" }
+      ],
+      "journal": "halsmapper.quest.remember.signs"
+    },
+    {
+      "id": "look_up",
+      "requires": { "type": "step", "step": "signs", "is": "complete" },
+      "objectives": [
+        { "type": "wait", "until": { "type": "knowitall.did", "action": "look_up", "kind": "place", "within": 30 },
+          "show": "halsmapper.quest.remember.look_up.show", "hint": "halsmapper.quest.remember.look_up.hint" }
+      ],
+      "journal": "halsmapper.quest.remember.look_up"
+    },
+    {
+      "id": "done",
+      "requires": { "type": "step", "step": "look_up", "is": "complete" },
+      "on_start": [ { "do": "message", "line": "halsmapper.quest.remember.done", "style": "popup" } ],
+      "terminal": "complete"
+    }
+  ]
+}

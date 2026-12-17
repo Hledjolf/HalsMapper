@@ -65,6 +65,26 @@ public final class NetworkSiteDescriber implements Searches.SiteDescriber {
 
     private final DescriberData data;
     private final PrefabPlacesSearch.Index prefabs;
+    /** Optional, set by the adapter: signs of life, landmark names, and who hears of a description. */
+    public volatile halsmapper.core.describe.Life life;
+    public volatile halsmapper.core.describe.Places places;
+    public volatile java.util.function.Consumer<Described> described;
+
+    /** A description a player was given: for the {@code halsmapper.described} event (V1.2 §2.10.1). */
+    public static final class Described {
+        public final String player, world, site, landmark;
+        public final Pos pos;
+        public final List<String> signs;
+
+        Described(String player, String world, Pos pos, String site, String landmark, List<String> signs) {
+            this.player = player;
+            this.world = world;
+            this.pos = pos;
+            this.site = site;
+            this.landmark = landmark;
+            this.signs = signs;
+        }
+    }
 
     /** {@code surveys} may be null: then only site ids and the cached network name a place. */
     public NetworkSiteDescriber(NetworkSiteSearch.Cache cache, Langs langs, Regions regions, Surveys surveys) {
@@ -181,7 +201,7 @@ public final class NetworkSiteDescriber implements Searches.SiteDescriber {
                 case 1: {
                     if (!near(viewer)) return null;
                     Pos start = heights.view().isOpen(viewer.x, viewer.y, viewer.z) ? viewer : viewer.offset(0, 1, 0);
-                    fill = FloodFill.fill(heights, start, new FloodFill.Options());
+                    fill = FloodFill.fill(heights, start, new FloodFill.Options().standingAt(heights, start));
                     stage = 2;
                     return null;
                 }
@@ -198,7 +218,8 @@ public final class NetworkSiteDescriber implements Searches.SiteDescriber {
                     // What a player sees, when it's asked for and there's ground there to look at.
                     if ("terse".equals(style) || !heights.view().isKnown(viewer.x, viewer.y, viewer.z)) return done(plain.text, plain.facts, openSpace, lang, what);
                     if (!near(viewer)) return null;
-                    scene = new Scene(heights, viewer, lang, data).in(inNet, inNode);
+                    scene = new Scene(heights, viewer, lang, data).in(inNet, inNode).viewer(pos.world, forPlayer, life, places)
+                        .region(() -> region(pos.world, viewer.x, viewer.z, inNet != null ? inNet : net));
                     hits = new PrefabsNear(world, prefabs, pos.world, viewer);
                     stage = 4;
                     return null;
@@ -213,6 +234,10 @@ public final class NetworkSiteDescriber implements Searches.SiteDescriber {
                 default: {
                     if (!scene.step()) return null;
                     Description d = scene.empty() ? plain : scene.describe(lead, longLead, shape, distinct);
+                    java.util.function.Consumer<Described> tell = described;
+                    if (tell != null && forPlayer != null && !scene.empty()) {
+                        tell.accept(new Described(forPlayer, pos.world, viewer, inNode == null ? null : inNode.id, scene.landmark(), new ArrayList<>(scene.signs)));
+                    }
                     return done(d.text, d.facts, openSpace, lang, what);
                 }
             }

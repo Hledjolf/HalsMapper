@@ -54,7 +54,7 @@ public final class DescribeHere {
         // Under cover, the fill stops at the open sky: from just inside a cave mouth it ran out and called the place
         // open ground (1.0.1 playtest: under a dirt layer, described as if standing on top of it).
         boolean sky = heights.outside(start.x, start.y, start.z);
-        FloodFill.Options opt = new FloodFill.Options();
+        FloodFill.Options opt = new FloodFill.Options().standingAt(heights, start);
         if (!sky) opt.filter((x, y, z) -> !heights.outside(x, y, z));
         FloodFill.Result fill = FloodFill.fill(heights, start, opt);
         if (fill.size() == 0) return null;

@@ -9,12 +9,13 @@ import java.util.List;
  * lists mean notAvailable. From 1.1: {@code routeTrail} ({@code route.trail}): {@code findRoute}'s answers carry
  * {@link RouteResult#trail()}; {@code huntStarter}: the {@link Places#registerHuntStarter} slot exists. Both false
  * from a 1.0 install. From Hal's Mapper 1.0.2: {@code spawners}, {@code "live"} when {@code findNearest} with
- * {@code kind: spawner} reads the world's spawn markers itself; null before.
+ * {@code kind: spawner} reads the world's spawn markers itself; null before. From Hal's Mapper 1.1: {@code placements},
+ * {@link Places#placements} and {@link Places#placementsNear} answer (contract §5c, proposed for 1.2); false before.
  */
 public record Capabilities(String contract, String version, boolean markers, String markersVague, List<String> sites,
                            boolean prefabs, List<String> describeSite, List<String> describeRoute,
                            List<String> nearest, boolean route, boolean marks, boolean routeTrail, boolean huntStarter,
-                           String spawners) {
+                           String spawners, boolean placements) {
     public Capabilities {
         sites = List.copyOf(sites);
         describeSite = List.copyOf(describeSite);
@@ -25,6 +26,14 @@ public record Capabilities(String contract, String version, boolean markers, Str
     /** The same as {@link #routeTrail()}, under the name QuestGenerator 1.0.1 looks for (QG-D102). */
     public boolean trail() {
         return routeTrail;
+    }
+
+    /** As in Hal's Mapper 1.0.2: no {@code placements}. */
+    public Capabilities(String contract, String version, boolean markers, String markersVague, List<String> sites,
+                        boolean prefabs, List<String> describeSite, List<String> describeRoute,
+                        List<String> nearest, boolean route, boolean marks, boolean routeTrail, boolean huntStarter,
+                        String spawners) {
+        this(contract, version, markers, markersVague, sites, prefabs, describeSite, describeRoute, nearest, route, marks, routeTrail, huntStarter, spawners, false);
     }
 
     /** As in 1.1: no {@code spawners}. */

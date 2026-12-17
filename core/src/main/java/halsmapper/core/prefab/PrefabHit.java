@@ -27,6 +27,8 @@ public final class PrefabHit {
 
     /** Counted (non-air, non-wildcard) blocks in the prefab; 0 when unknown (tiers 1 and 2). Weights a feature's match. */
     public final int blocks;
+    /** Under the ground, from the generator's record (tier 2); null when not known. */
+    public Boolean underground;
 
     public PrefabHit(String prefab, String family, Pos anchor, int rotation, boolean mirrored, int match, Box bounds, int tier) {
         this(prefab, family, anchor, rotation, mirrored, match, bounds, tier, 0);

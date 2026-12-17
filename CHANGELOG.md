@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.1.0 (2026-12-16), Hytale 0.8.1 and 0.8.2
+
+- Runs on Hytale 0.8.1 and 0.8.2. It no longer runs on 0.7.7: keep 1.0.2 there.
+- Landmarks: `/hm landmarks` lists the landmarks near you, such as villages, camps, temples, mineshafts, treasure rooms and great caverns, by name ("the old mineshaft", "the East treasure room"), with which ones you've already seen. Standing on one, or seeing it clearly, counts as seeing it. Treasure rooms are always landmarks.
+- Hal's Mapper reads what the world generator placed, so `/hm describe`, `/hm find prefab` and landmarks name ruins, camps, mines and buildings from the generator itself. `/hm generator status` and `/hm generator here` show what it has read.
+- `/hm describe`:
+  - starts with a landmark's name when you're at one;
+  - says how much of a thing there is ("a few torches", "thick with cobwebs");
+  - names ore by the faces you can see, and iron in cracked basalt as iron ore;
+  - no longer leaves out hanging moss or torches because the caves next door have them too;
+  - names the floor and walls from what's within a few steps of you and in view, not from what most of the area is made of;
+  - works on rooftops and other high places;
+  - mentions signs of life: creatures you've met by name, others as "something lives here".
+- With KnowItAll: the landmarks you've seen are kept in Field Notes, each under the name you know it by. With Proscenium too, a landmark that is one of Proscenium's places is listed once.
+- With Proscenium: the game's buildings, camps, treasure rooms and landmarks are places in `/pro`.
+- A showcase quest, "What You Remember", for Hal's Mapper with KnowItAll.
+- `/hm find spawner` says when a spawner is suppressed.
+- For operators: `/hm census <radius>` writes what each chunk around you holds to files.
+- For mod authors: the events `halsmapper.described` and `halsmapper.landmark_seen`, with conditions for quests, and the placements the generator put down in the halsmapper.places API (`placements`, `placementsNear`).
+- Known problems: a Kweebec camp's houses, shops and pens may not be listed as places inside it in Proscenium. Nothing on screen says when a landmark is first seen, and it can take a minute or two after you arrive before a place is marked.
+
 ## 1.0.2 (2026-12-05), Hytale 0.7.7
 
 - `/hm route` from inside a cave to a place on the surface goes out of a cave mouth and over the ground to it, instead of ending in the rock underneath. The same the other way round, and between two caves that aren't joined.

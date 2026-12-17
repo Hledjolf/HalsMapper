@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * {@code poll}'s answer (contract §1.2). {@code result} is set only with {@code OK}: a {@code List<SiteResult>}, a
- * {@code List<PrefabResult>}, a {@code List<NearestResult>}, a {@link RouteResult}, a {@link SiteText} or a
+ * {@code List<PrefabResult>}, a {@code List<NearestResult>}, a {@code List<PlacementResult>}, a {@link RouteResult}, a {@link SiteText} or a
  * {@link RouteText}, by the call that made the handle; the typed accessors cast for you. {@code reason} (contract
  * §1.4) and {@code field} are set only with {@code FAILED}. {@code progress} is set only while {@code PENDING}, once
  * the work has reported some; otherwise null.
@@ -50,6 +50,12 @@ public record PollResult(PollStatus status, Object result, String reason, String
     @SuppressWarnings("unchecked")
     public List<NearestResult> nearest() {
         return (List<NearestResult>) result;
+    }
+
+    /** {@code placements} and {@code placementsNear} (contract §5c, from Hal's Mapper 1.1). */
+    @SuppressWarnings("unchecked")
+    public List<PlacementResult> placements() {
+        return (List<PlacementResult>) result;
     }
 
     public RouteResult route() {

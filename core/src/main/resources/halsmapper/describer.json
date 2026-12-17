@@ -19,6 +19,10 @@
   "spawnerScore": 5,
   "maxFacts": 2,
   "maxFeatures": 3,
+  "oreLittle": 3,
+  "oreVeins": 12,
+  "nearBlocks": 4,
+  "nearMultiplier": 2,
   "maxFeaturesInPrefab": 2,
   "neighbourRule": 1,
   "tiers": ["landmark", "prefab", "eyecatch", "pool", "furnishing", "block", "spawner"]

@@ -35,9 +35,16 @@ import java.util.TreeMap;
  */
 public final class Scene {
     /** Lines of sight tried: for surfaces, for ores, for things. */
-    static final int FLOOR_RAYS = 40, WALL_RAYS = 60, ORE_RAYS = 30, THING_RAYS = 70;
+    static final int FLOOR_RAYS = 40, WALL_RAYS = 60, ORE_RAYS = 30, THING_RAYS = 200;
+    /** A kind stops being looked for after this many lines of sight in a row see none of it (V1.1 §4.3.9 item 1). */
+    static final int MISSES = 30;
     /** A surface is named by a material with this share of it (percent); or by two, when the second has SHARE_TWO. */
     static final int SHARE_ONE = 40, SHARE_TWO = 25;
+    /**
+     * What the place is made of is told from the faces within this many blocks of the eye; with fewer than MADE_ENOUGH of
+     * them seen, from every face that close, seen or not (V1.1 §4.3.9 item 8).
+     */
+    static final int MADE_NEAR = 8, MADE_ENOUGH = 40;
     /** Moss or ivy on this share of the walls makes them mossy. */
     static final int MOSSY = 25;
     /** This many of a thing is "a patch" or "many"; fewer are counted. */
@@ -64,6 +71,10 @@ public final class Scene {
         final BlockClass cls;
         final List<Pos> cells = new ArrayList<>();
         final List<Pos> seen = new ArrayList<>();
+        /** The state each cell's key names (P16), where it names one. */
+        final Map<Pos, String> stateOf = new HashMap<>();
+        /** Some cell isn't in the "Off" state: an unlit torch doesn't glow. */
+        boolean lit;
         boolean shared;
 
         Thing(String name, Eyecatch.Entry entry, String key, BlockClass cls) {
@@ -91,6 +102,14 @@ public final class Scene {
     private final List<PrefabHit> prefabs = new ArrayList<>();
     private Network net;
     private Node node;
+    private Life life;
+    private String world;
+    private String player;
+    private String[] landmark;
+    /** Signs of life said: the creature roles a player was told of. */
+    public final List<String> signs = new ArrayList<>();
+    /** Something lives here that the player doesn't know. */
+    public boolean unknownLife;
 
     private int stage;
     private FloodFill.Result fill;
@@ -103,6 +122,11 @@ public final class Scene {
     private final Set<String> sharedNames = new HashSet<>();
 
     private String surfaces;
+    /** What the area around is made of, asked for only when nothing close is (the inventory, or the surveyed walls). */
+    private java.util.function.Supplier<Map<String, Integer>> region;
+    /** For replays: where the materials came from (seen, near or region), and what the surfaces pass cost. */
+    private String madeFrom = "";
+    private double madeMs;
     private final TreeMap<String, Integer> oresSeen = new TreeMap<>();
     private final List<Fact> surfaceFacts = new ArrayList<>();
     private final Set<String> surfaceNames = new HashSet<>();
@@ -135,11 +159,31 @@ public final class Scene {
         return this;
     }
 
+    /** Who is looking, and where: for signs of life (V1.1 §4.3.7) and the landmark's name. Any of them may be null. */
+    public Scene viewer(String world, String player, Life life, Places places) {
+        this.world = world;
+        this.player = player;
+        this.life = life;
+        this.landmark = places == null || world == null ? null : places.at(world, feet, player);
+        return this;
+    }
+
+    /** What the area around is made of, by block key: the last resort when no face is close (V1.1 §4.3.9 item 8). */
+    public Scene region(java.util.function.Supplier<Map<String, Integer>> around) {
+        region = around;
+        return this;
+    }
+
+    /** The landmark the description named, or null. */
+    public String landmark() {
+        return landmark == null ? null : landmark[0];
+    }
+
     /** One grain; true when it's ready. */
     public boolean step() {
         switch (stage) {
             case 0: {
-                FloodFill.Options o = new FloodFill.Options();
+                FloodFill.Options o = new FloodFill.Options().standingAt(heights, feet);
                 // Under cover the look stops at the open sky, as a cave mouth's description should.
                 if (!sky) o.filter((x, y, z) -> !heights.outside(x, y, z));
                 fill = FloodFill.fill(heights, feet, o);
@@ -170,6 +214,16 @@ public final class Scene {
             default:
                 return true;
         }
+    }
+
+    /** For test replays: each thing in the order it's looked at, with its cells and the ones seen; then the ores seen. */
+    public String trace() {
+        List<Thing> l = new ArrayList<>(things.values());
+        l.sort((a, b) -> order(a, a.cells.size(), b, b.cells.size()));
+        StringBuilder b = new StringBuilder("fill ").append(fill == null ? 0 : fill.size()).append(", eye ").append(eye).append(':');
+        for (Thing t : l) b.append(' ').append(t.name).append(' ').append(t.seen.size()).append('/').append(t.cells.size()).append(',');
+        b.append(" ores ").append(oresSeen).append(" of ").append(ores.size());
+        return b.append("; made of: ").append(madeFrom).append(String.format(Locale.ROOT, ", %.1f ms", madeMs)).toString();
     }
 
     /** True when there's no open space at the viewer: nothing to say. */
@@ -206,9 +260,23 @@ public final class Scene {
         if (faces != null && !object) faces.add(new Pos[] {open, p});
     }
 
-    /** By its name: the game classes crystals with the ores, and calls a worked-out iron ore "Cracked Basalt". */
+    /** By its name: the game classes crystals with the ores. Cracked ore counts too, said as streaks. */
     private boolean ore(BlockInfo b) {
-        return b.cls == BlockClass.ORE && words.blockName(b.key).endsWith(" ore");
+        return b.cls == BlockClass.ORE && (cracked(b.key) != null || words.blockName(b.key).endsWith(" ore"));
+    }
+
+    /**
+     * {@code [metal, rock]} for cracked ore ({@code Ore_Iron_Basalt_Cracked}, the game's "Cracked Basalt"), else null. It
+     * shows its metal but gives none, and {@code /hm find} doesn't list it, so it's "streaks of iron", never "iron ore"
+     * (V1.1 §4.3.9 item 6).
+     */
+    static String[] cracked(String key) {
+        if (!key.startsWith("Ore_") || !key.endsWith("_Cracked")) return null;
+        int a = key.indexOf('_', 4);
+        if (a < 0) return null;
+        int end = key.length() - "_Cracked".length();
+        String rock = a + 1 < end ? key.substring(a + 1, end).replace('_', ' ').toLowerCase(Locale.ROOT) : "rock";
+        return new String[] {key.substring(4, a).toLowerCase(Locale.ROOT), rock};
     }
 
     private static boolean loose(BlockInfo b) {
@@ -222,6 +290,9 @@ public final class Scene {
         Thing t = things.get(name);
         if (t == null) things.put(name, t = new Thing(name, e, b.key, b.cls));
         t.cells.add(p);
+        String state = Eyecatch.state(b.key);
+        if (state != null) t.stateOf.put(p, state);
+        if (!Eyecatch.OFF.equals(state)) t.lit = true;
     }
 
     private String nameOf(BlockInfo b, Eyecatch.Entry e) {
@@ -238,10 +309,41 @@ public final class Scene {
     // ---------------------------------------------------------------------------------------------------
 
     private void look() {
+        long t0 = System.nanoTime();
         TreeMap<String, Integer> floorMade = new TreeMap<>(), wallMade = new TreeMap<>();
-        faces(floor, FLOOR_RAYS, floorMade);
+        // What the place is made of is what's close: the faces seen within MADE_NEAR of the eye (V1.1 §4.3.9 item 8).
+        List<Pos[]> floorSeen = faces(close(floor, true), FLOOR_RAYS, floorMade);
+        List<Pos[]> wallsSeen = faces(close(walls, true), WALL_RAYS, wallMade);
+        madeFrom = "seen " + (floorSeen.size() + wallsSeen.size());
+        if (floorSeen.size() + wallsSeen.size() < MADE_ENOUGH) {
+            // Too few seen, as in an open field: every exposed face that close, seen or not.
+            floorMade.clear();
+            wallMade.clear();
+            List<Pos[]> f = close(floor, false), w = close(walls, false);
+            count(f, floorMade);
+            count(w, wallMade);
+            if (!floorMade.isEmpty() || !wallMade.isEmpty()) {
+                wallsSeen = w;
+                madeFrom = "near " + (f.size() + w.size());
+            }
+        }
+        if (floorMade.isEmpty() && wallMade.isEmpty() && region != null) {
+            // Last of all, what the area around is made of: the inventory, or the surveyed walls.
+            Map<String, Integer> r = region.get();
+            if (r != null) {
+                for (Map.Entry<String, Integer> e : r.entrySet()) {
+                    BlockInfo b = blocks.byKey(e.getKey());
+                    if (b == null || !b.blocksMovement || ore(b) || data.eyecatch.of(b) != null || loose(b)) continue;
+                    String name = data.materials.name(blocks, b.key);
+                    if (name.isEmpty()) continue;
+                    (sky ? floorMade : wallMade).merge(name, e.getValue(), Integer::sum);
+                    surfaceKeys.putIfAbsent(name, b.key);
+                }
+                madeFrom = "region";
+            }
+        }
+        madeMs = (System.nanoTime() - t0) / 1_000_000.0;
         int moss = 0;
-        List<Pos[]> wallsSeen = faces(walls, WALL_RAYS, wallMade);
         for (Pos[] f : wallsSeen) {
             Eyecatch.Entry e = data.eyecatch.of(v.info(f[0].x, f[0].y, f[0].z));
             if (e != null && e.moss) moss++;
@@ -270,15 +372,31 @@ public final class Scene {
         }
     }
 
-    /** The faces seen, of an even sample; what they're made of is counted into {@code made}, by name. */
-    private List<Pos[]> faces(List<Pos[]> all, int rays, Map<String, Integer> made) {
+    /** The faces within MADE_NEAR of the eye; with {@code facing}, only those on the side that faces the viewer. */
+    private List<Pos[]> close(List<Pos[]> all, boolean facing) {
         List<Pos[]> in = new ArrayList<>();
         for (Pos[] f : all) {
-            // Within reach, and on the side that faces the viewer.
-            if (f[0].dist2(eye) > (long) Sight.REACH * Sight.REACH) continue;
-            int facing = (f[0].x - f[1].x) * (eye.x - f[0].x) + (f[0].y - f[1].y) * (eye.y - f[0].y) + (f[0].z - f[1].z) * (eye.z - f[0].z);
-            if (facing >= 0) in.add(f);
+            if (f[0].dist2(eye) > (long) MADE_NEAR * MADE_NEAR) continue;
+            int side = (f[0].x - f[1].x) * (eye.x - f[0].x) + (f[0].y - f[1].y) * (eye.y - f[0].y) + (f[0].z - f[1].z) * (eye.z - f[0].z);
+            if (!facing || side >= 0) in.add(f);
         }
+        return in;
+    }
+
+    /** What these faces are made of, by name, without looking. */
+    private void count(List<Pos[]> faces, Map<String, Integer> made) {
+        for (Pos[] f : faces) {
+            BlockInfo b = v.info(f[1].x, f[1].y, f[1].z);
+            if (b == null || ore(b)) continue;
+            String name = data.materials.name(blocks, b.key);
+            if (name.isEmpty()) continue;
+            made.merge(name, 1, Integer::sum);
+            surfaceKeys.putIfAbsent(name, b.key);
+        }
+    }
+
+    /** The faces seen, of an even sample; what they're made of is counted into {@code made}, by name. */
+    private List<Pos[]> faces(List<Pos[]> in, int rays, Map<String, Integer> made) {
         List<Pos[]> out = new ArrayList<>();
         int n = Math.min(rays, in.size());
         for (int i = 0; i < n; i++) {
@@ -407,15 +525,44 @@ public final class Scene {
     // Things
     // ---------------------------------------------------------------------------------------------------
 
+    /** How many of a kind are in the viewer's space (the fill): its amount, said only if one was seen (§4.3.9 item 3). */
+    private static int amount(Thing t) {
+        return t.cells.size();
+    }
+
+    /** Counted one by one, as "five torches": things that are one each (coffins, statues) and lights (§4.3.9 item 3). */
+    private static boolean counted(Thing t) {
+        return (t.entry != null && t.entry.one) || t.cls == BlockClass.LIGHT || t.cls == BlockClass.FIRE;
+    }
+
+    /** At its "many" count: "thick with cobwebs". */
+    private static boolean many(Thing t) {
+        return !counted(t) && amount(t) >= (t.entry == null ? Eyecatch.MANY_AT : t.entry.manyAt);
+    }
+
+    /** A kind at its many count ranks as decoration, weight at least 4 (§4.3.9 item 3). */
+    private static int weight(Thing t) {
+        return many(t) ? Math.max(t.weight(), 4) : t.weight();
+    }
+
     private double score(Thing t, int count) {
-        double s = t.weight() * SiteDescriber.counted(count);
-        boolean glows = (t.entry != null && t.entry.glows) || t.cls == BlockClass.LIGHT || t.cls == BlockClass.FIRE;
-        return glows && !sky ? s * data.config.glowMultiplier : s;
+        double s = weight(t) * SiteDescriber.counted(count);
+        boolean glows = t.lit && ((t.entry != null && t.entry.glows) || t.cls == BlockClass.LIGHT || t.cls == BlockClass.FIRE);
+        if (glows && !sky) s *= data.config.glowMultiplier;
+        return near(t) ? s * data.config.nearMultiplier : s;
+    }
+
+    /** A seen block within reach of the hand (§4.3.9 item 5). */
+    private boolean near(Thing t) {
+        long r = data.config.nearBlocks;
+        for (Pos p : t.seen) if (p.dist2(eye) <= r * r) return true;
+        return false;
     }
 
     private int tier(Thing t) {
-        int tier = data.config.tier(t.weight() > Eyecatch.CLUTTER_WEIGHT ? "eyecatch" : "furnishing");
-        return t.shared ? tier + SiteDescriber.SHARED : tier;
+        int tier = data.config.tier(weight(t) > Eyecatch.CLUTTER_WEIGHT ? "eyecatch" : "furnishing");
+        // The neighbour rule demotes only what's thin here (§4.3.9 item 2): moss all over a mossy cave is still said.
+        return t.shared && t.seen.size() < MANY ? tier + SiteDescriber.SHARED : tier;
     }
 
     private void seeThings() {
@@ -424,13 +571,26 @@ public final class Scene {
             t.cells.sort(this::nearer);
             if (t.entry != null && t.entry.one) whole(t);
         }
-        l.sort((a, b) -> order(a, a.cells.size(), b, b.cells.size()));
+        // Looked at in rank order, before the neighbour rule (it needs what's seen).
+        l.sort((a, b) -> {
+            int c = Integer.compare(data.config.tier(weight(a) > Eyecatch.CLUTTER_WEIGHT ? "eyecatch" : "furnishing"),
+                data.config.tier(weight(b) > Eyecatch.CLUTTER_WEIGHT ? "eyecatch" : "furnishing"));
+            if (c == 0) c = Double.compare(score(b, b.cells.size()), score(a, a.cells.size()));
+            return c != 0 ? c : a.name.compareTo(b.name);
+        });
+        // Each kind gets its own lines of sight, nearest first, until it has seen 10 or missed 30 in a row: one kind hidden
+        // behind the walls mustn't use up the looking for the rest (hm-1-0-2 s2.1; §4.3.9 item 1).
         int rays = 0;
         for (Thing t : l) {
+            int missed = 0;
             for (Pos p : t.cells) {
-                if (rays >= THING_RAYS || t.seen.size() >= MANY) break;
+                if (rays >= THING_RAYS || missed >= MISSES || t.seen.size() >= MANY) break;
                 rays++;
-                if (!Sight.clear(v, eye, p)) continue;
+                if (!Sight.clear(v, eye, p)) {
+                    missed++;
+                    continue;
+                }
+                missed = 0;
                 t.seen.add(p);
                 seenCells.add(p);
             }
@@ -493,26 +653,92 @@ public final class Scene {
         if (prefab != null) out.append(' ').append(place(prefab, placed, facts));
         List<String> said = features(prefab != null ? data.config.maxFeaturesInPrefab : data.config.maxFeatures, placed, distinct, facts);
         if (!said.isEmpty()) out.append(' ').append(words.sentence(lang.list(said)));
+        String alive = life(facts);
+        if (alive != null) out.append(' ').append(alive);
         return new Description(out.toString(), facts);
     }
 
+    /** Signs-of-life words: how far around the viewer spawners count. */
+    static final int LIFE_REACH = 24;
+
+    /**
+     * Part 5 (V1.1 §4.3.7): "You see signs of spiders and goblins." for creatures the player knows; "Something lives here."
+     * when there are only ones they don't. Nothing with no one asking.
+     */
+    private String life(List<Fact> facts) {
+        if (life == null || player == null || world == null) return null;
+        java.util.LinkedHashMap<String, String> known = new java.util.LinkedHashMap<>();
+        for (String role : life.roles(world, feet, LIFE_REACH)) {
+            if (!life.knows(player, role)) {
+                unknownLife = true;
+                continue;
+            }
+            String kind = signsKind(role);
+            if (!known.containsKey(kind)) known.put(kind, role);
+        }
+        if (known.isEmpty()) return unknownLife ? words.sentence(lang.get("site.life.unknown")) : null;
+        List<String> names = new ArrayList<>();
+        for (Map.Entry<String, String> e : known.entrySet()) {
+            if (names.size() >= 2) break;
+            names.add(lang.has("signs." + e.getKey()) ? lang.get("signs." + e.getKey()) : lang.plural(e.getKey().toLowerCase(Locale.ROOT)));
+            signs.add(e.getValue());
+            facts.add(new Fact(Fact.Kind.SPAWNER, e.getValue(), 1, 0, null, data.config.tier("spawner")));
+        }
+        return words.sentence(lang.get("site.life.signs", "what", lang.list(names)));
+    }
+
+    /** "Skeleton_Fighter_Patrol" to "Skeleton": creatures of a kind are said once. */
+    static String signsKind(String role) {
+        int u = role.indexOf('_');
+        return u > 0 ? role.substring(0, u) : role;
+    }
+
+    /**
+     * The ore part (§4.3.9 items 4 and 6), by visible faces: "a little copper ore showing", "copper and iron ore showing",
+     * "veins of copper ore", "copper ore and streaks of iron showing", "streaks of iron in the basalt". Null for none.
+     */
     private String ore(List<Fact> facts) {
         // By name: copper ore in stone and in slate is one thing.
-        TreeMap<String, Integer> names = new TreeMap<>();
+        TreeMap<String, Integer> names = new TreeMap<>(), streaks = new TreeMap<>();
         Map<String, String> keys = new HashMap<>();
+        String rock = null;
         for (Map.Entry<String, Integer> e : oresSeen.entrySet()) {
+            String[] c = cracked(e.getKey());
+            if (c != null) {
+                streaks.merge(c[0], e.getValue(), Integer::sum);
+                if (rock == null) rock = c[1];
+                continue;
+            }
             String n = words.blockName(e.getKey());
             names.merge(n, e.getValue(), Integer::sum);
             keys.putIfAbsent(n, e.getKey());
         }
-        if (names.isEmpty()) return null;
-        List<Map.Entry<String, Integer>> l = biggest(names);
-        for (int i = 0; i < Math.min(2, l.size()); i++) facts.add(new Fact(Fact.Kind.BLOCK, keys.get(l.get(i).getKey()), l.get(i).getValue(), 0, null));
-        String a = l.get(0).getKey();
-        if (l.size() == 1) return a;
-        String b = l.get(1).getKey(), ore = " ore";
-        if (a.endsWith(ore) && b.endsWith(ore)) a = a.substring(0, a.length() - ore.length());
-        return lang.get("site.scene.ore2", "a", a, "b", b);
+        int little = data.config.oreLittle, veins = data.config.oreVeins;
+        String real = null;
+        boolean realVeins = false;
+        if (!names.isEmpty()) {
+            List<Map.Entry<String, Integer>> l = biggest(names);
+            for (int i = 0; i < Math.min(2, l.size()); i++) facts.add(new Fact(Fact.Kind.BLOCK, keys.get(l.get(i).getKey()), l.get(i).getValue(), 0, null));
+            String a = l.get(0).getKey();
+            if (l.size() > 1) {
+                String b = l.get(1).getKey(), ore = " ore";
+                if (a.endsWith(ore) && b.endsWith(ore)) a = a.substring(0, a.length() - ore.length());
+                a = lang.get("site.scene.ore2", "a", a, "b", b);
+            }
+            int n = l.get(0).getValue();
+            realVeins = n >= veins;
+            real = lang.get(n <= little ? "site.ore.little" : realVeins ? "site.ore.veins" : "site.ore.plain", "ore", a);
+        }
+        if (streaks.isEmpty()) return real == null ? null : realVeins ? real : lang.get("site.ore.showing", "what", real);
+        Map.Entry<String, Integer> top = biggest(streaks).get(0);
+        int k = top.getValue();
+        String metal = top.getKey();
+        if (real != null) {
+            String st = lang.get(k <= little ? "site.ore.streaksFew" : "site.ore.streaks", "metal", metal);
+            return lang.get("site.ore.showing", "what", lang.get("site.scene.ore2", "a", real, "b", st));
+        }
+        if (k >= veins) return lang.get("site.ore.streaked", "metal", metal);
+        return lang.get("site.ore.streaksIn", "streaks", lang.get(k <= little ? "site.ore.streaksFew" : "site.ore.streaks", "metal", metal), "rock", rock);
     }
 
     private List<String> features(int max, Set<Thing> placed, List<Fact> distinct, List<Fact> facts) {
@@ -576,23 +802,58 @@ public final class Scene {
     /** "a lone torch on the wall", "three mushrooms", "a patch of mushrooms", "hanging moss". */
     private String spoken(Thing t, List<Pos> seen, boolean lone) {
         Eyecatch.Entry e = t.entry;
+        String plural = e != null && e.plural != null ? e.plural : lang.plural(t.name);
+        // Amounts (§4.3.9 item 3): from the viewer's space, said only once one was seen.
+        if (many(t)) {
+            String s = e != null && e.manyWords != null ? e.manyWords : lang.get("site.thing.everywhere", "names", e != null && e.mass ? t.name : plural);
+            return e != null && e.trap ? lang.get("site.where.floor", "thing", s) : s;
+        }
         if (e != null && e.mass) {
             String s = e.words != null ? e.words : t.name;
             return e.trap ? lang.get("site.where.floor", "thing", s) : s;
         }
-        int n = seen.size();
-        String plural = e != null && e.plural != null ? e.plural : lang.plural(t.name);
         String s;
-        if (n >= MANY) {
-            s = lang.get(t.cls == BlockClass.PLANT || t.cls == BlockClass.CROP ? "site.thing.patch" : "site.thing.many", "names", plural);
-        } else if (n > 1) {
-            s = words.number(n) + " " + plural;
+        if (counted(t)) {
+            // Coffins, statues and lights keep their own counts, of those seen.
+            int n = seen.size();
+            if (n >= MANY) {
+                s = lang.get(t.cls == BlockClass.PLANT || t.cls == BlockClass.CROP ? "site.thing.patch" : "site.thing.many", "names", plural);
+            } else if (n > 1) {
+                s = words.number(n) + " " + plural;
+            } else {
+                s = lone && !t.name.contains(" of ") ? lang.get("site.thing.lone", "name", t.name) : words.article(t.name);
+            }
         } else {
-            s = lone && !t.name.contains(" of ") ? lang.get("site.thing.lone", "name", t.name) : words.article(t.name);
+            int n = amount(t);
+            if (n <= 1) s = lone && !t.name.contains(" of ") ? lang.get("site.thing.lone", "name", t.name) : words.article(t.name);
+            else if (n <= 4) s = lang.get("site.thing.few", "names", plural);
+            else s = plural;
         }
+        s = stated(t, seen, s);
         if (e != null && e.trap) return lang.get("site.where.floor", "thing", s);
         String where = where(seen);
         return where == null ? s : lang.get("site.where." + where, "thing", s);
+    }
+
+    /**
+     * With the state the entry has a word for (§4.3.5): "an open coffin", "three coffins, all open", "three coffins, one
+     * of them open". The commonest stated word is said; things in no named state aren't.
+     */
+    private String stated(Thing t, List<Pos> seen, String s) {
+        Eyecatch.Entry e = t.entry;
+        if (e == null || e.states == null || e.mass || seen.isEmpty()) return s;
+        TreeMap<String, Integer> by = new TreeMap<>();
+        for (Pos p : seen) {
+            String state = t.stateOf.get(p);
+            String w = state == null ? null : e.states.get(state);
+            if (w != null) by.merge(w, 1, Integer::sum);
+        }
+        if (by.isEmpty()) return s;
+        Map.Entry<String, Integer> top = biggest(by).get(0);
+        int n = seen.size(), k = top.getValue();
+        if (n == 1) return words.article(lang.get("site.thing.stateOne", "word", top.getKey(), "name", t.name));
+        if (k == n) return lang.get("site.thing.stateAll", "things", s, "word", top.getKey());
+        return lang.get("site.thing.stateSome", "things", s, "count", words.number(k), "word", top.getKey());
     }
 
     /** Where all of them are, when it's somewhere worth saying: hanging, on the wall, on a ledge. */
@@ -673,8 +934,10 @@ public final class Scene {
 
     private String place(PrefabHit h, Set<Thing> placed, List<Fact> facts) {
         facts.add(new Fact(Fact.Kind.PREFAB, h.prefab, 1, 0, null, data.config.tier("prefab")));
+        // The landmark's name the player knows ("the East Trork camp"), else the prefab's own.
+        String name = landmark != null ? lang.get("site.place.named", "name", landmark[1]) : prefabName(lang, h.prefab);
         StringBuilder b = new StringBuilder(words.sentence(lang.get(inside(h.bounds, feet) ? "site.place.in" : "site.place.near",
-            "prefab", prefabName(lang, h.prefab))));
+            "prefab", name)));
         List<String> objects = new ArrayList<>();
         for (Thing t : seenThings) {
             if (objects.size() >= 3) break;

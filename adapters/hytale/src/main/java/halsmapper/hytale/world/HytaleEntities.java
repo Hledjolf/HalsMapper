@@ -7,7 +7,7 @@ import com.hypixel.hytale.server.core.modules.entity.EntityModule;
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.hypixel.hytale.server.spawning.spawnmarkers.SpawnMarkerEntity;
 import halsmapper.core.find.EntitySource;
 import halsmapper.core.geom.Pos;
@@ -47,7 +47,7 @@ public final class HytaleEntities implements EntitySource {
         List<Ref<EntityStore>> refs = new ArrayList<>();
         spatial.getSpatialStructure().collect(new Vector3d(centre.x + 0.5, centre.y + 0.5, centre.z + 0.5), radius, refs);
         for (Ref<EntityStore> ref : refs) {
-            NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+            NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
             if (npc == null) continue;
             TransformComponent t = store.getComponent(ref, TransformComponent.getComponentType());
             if (t == null || t.getPosition() == null) continue;
@@ -68,7 +68,10 @@ public final class HytaleEntities implements EntitySource {
                 TransformComponent t = chunk.getComponent(i, TransformComponent.getComponentType());
                 Vector3d p = t != null && t.getPosition() != null ? t.getPosition() : m.getSpawnPosition();
                 if (p == null) continue;
-                out.add(new SpawnerRecord(SpawnerRecord.Kind.SPAWN_MARKER, m.getSpawnMarkerId(), floor(p), m.getSpawnMarkerId(), -1));
+                SpawnerRecord r = new SpawnerRecord(SpawnerRecord.Kind.SPAWN_MARKER, m.getSpawnMarkerId(), floor(p), m.getSpawnMarkerId(), -1);
+                java.util.Set<java.util.UUID> by = m.getSuppressedBy();
+                r.suppressed = by != null && !by.isEmpty();
+                out.add(r);
             }
         });
         return out;
