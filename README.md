@@ -54,7 +54,7 @@ In `mods/Hledjolf_HalsMapper/config.json`: which tools Creative players get, whe
 
 ## Compatibility
 
-- Hytale server **0.8.1 and 0.8.2**, dedicated servers and singleplayer.
+- Hytale server **0.8.1, 0.8.2 and 0.8.3**, dedicated servers and singleplayer.
 - Directions and descriptions are in English. The words are data files, so other languages can be added.
 - Ores and blocks from other mods are found too. Mods can add their own blocks to what descriptions notice, with a small data file.
 

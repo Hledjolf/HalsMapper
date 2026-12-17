@@ -8,9 +8,13 @@ import com.hypixel.hytale.server.core.universe.world.chunk.section.ChunkSection;
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
 import com.hypixel.hytale.server.core.universe.world.storage.ViewSphere;
 
+import com.hypixel.hytale.math.util.ChunkUtil;
+
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -29,7 +33,12 @@ public final class WholeColumns {
     private final World world;
     /** Sections asked for and not yet answered, by {@link HytaleChunks#key}. */
     private final Set<Long> pending = new HashSet<>();
+    /** When a section load failed, by column index: such a column is left alone for {@link #FAILED_BACKOFF_MS}. */
+    private final Map<Long, Long> failed = new HashMap<>();
+    static final long FAILED_BACKOFF_MS = 5 * 60_000L;
     private long loadedByUs;
+    private long failures;
+    private long asked;
 
     public WholeColumns(World world) {
         this.world = world;
@@ -72,7 +81,23 @@ public final class WholeColumns {
         }
     }
 
+    /**
+     * Asks only for sections of a column that is loaded now, and never for one whose section load failed in the last
+     * {@link #FAILED_BACKOFF_MS}. The game's {@code getChunkSectionReferenceAsync} holds the section's write lock while it
+     * hangs a failure handler on the column's load; if that load has already failed (a chunk that can't be read, such
+     * as one naming a block or asset a removed mod gave), the handler runs at once, on this thread, and waits for the
+     * same lock for ever, and the world stops. A loaded column answers at once with its reference, so the handler
+     * never runs. Seen on Hytale 0.8.3 (CD-364, WJB-013).
+     */
     private void keep(ChunkStore cs, int cx, int cz) {
+        long col = ChunkUtil.indexChunk(cx, cz);
+        Ref<ChunkStore> column = cs.getChunkReference(col);
+        if (column == null || !column.isValid()) return;
+        Long failedAt = failed.get(col);
+        if (failedAt != null) {
+            if (System.currentTimeMillis() - failedAt < FAILED_BACKOFF_MS) return;
+            failed.remove(col);
+        }
         for (int sy = 0; sy < HytaleChunks.SECTIONS; sy++) {
             Ref<ChunkStore> ref = cs.getChunkSectionReference(cx, sy, cz);
             if (ref != null && ref.isValid()) {
@@ -82,11 +107,23 @@ public final class WholeColumns {
             }
             long k = HytaleChunks.key(cx, sy, cz);
             if (!pending.add(k)) continue;
+            asked++;
             // No flags: POLL_STILL_NEEDED (16) would drop it, since no player's tracker needs it (CommandDeck's recipe §4).
             cs.getChunkSectionReferenceAsync(cx, sy, cz, 0).whenComplete((got, err) -> world.execute(() -> {
                 pending.remove(k);
                 if (err == null && got != null) loadedByUs++;
+                else if (err != null && failed.put(col, System.currentTimeMillis()) == null) failures++;
             }));
         }
+    }
+
+    /** Sections this has asked the game for since the server started, answered or not. */
+    public long asked() {
+        return asked;
+    }
+
+    /** Columns whose section load failed since the server started, for the log and the self-test. */
+    public long failures() {
+        return failures;
     }
 }

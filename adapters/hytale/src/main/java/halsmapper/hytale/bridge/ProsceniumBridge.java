@@ -179,7 +179,7 @@ public final class ProsceniumBridge {
                     if (!l.contains(p)) {
                         l.add(p);
                         // Its compound is already registered: point at it too.
-                        if (top.locale != null && !top.locale.isEmpty() && compoundable(top)) compound(world, List.of(p));
+                        if (top.locale != null && !top.locale.isEmpty()) compound(world, List.of(p));
                     }
                 }
                 if (p.locale != null) continue;
@@ -228,6 +228,7 @@ public final class ProsceniumBridge {
             if (a != null && a.ok()) {
                 pl.locale = a.id();
                 registered++;
+                if (pl.parent == null) registeredTop(world, pl);
             } else if (a != null && !"forgotten".equals(a.code())) {
                 refused++;
                 if (refused <= 20) log.accept("proscenium: " + pl.prefab + " at " + pl.origin + " refused: " + a.code() + " " + a.message());
@@ -304,22 +305,23 @@ public final class ProsceniumBridge {
 
     // ------------------------------------------------------------------ the buildings inside a compound (§2.9.11 f; PRO-D064)
 
-    /** Only what was pointed at by {@code registerPrefab}: a compound a sheet names has its own buildings by sheet. */
-    private boolean compoundable(Placement top) {
-        return !sheets.containsKey(top.prefab);
-    }
-
-    /** Queues these buildings under a registered compound, shallowest first so parents go first. */
+    /**
+     * Queues these buildings under a registered compound, shallowest first so parents go first. However the compound
+     * was registered, by a sheet or pointed at: a sheet that names a compound may describe its marks, but registers no
+     * places for the buildings in it. A building a sheet names itself goes by its sheet instead.
+     */
     private synchronized void compound(String world, List<Placement> ps) {
         ArrayDeque<Placement> q = toCompound.computeIfAbsent(world, k -> new ArrayDeque<>());
         List<Placement> sorted = new ArrayList<>(ps);
         sorted.sort((a, b) -> Integer.compare(a.depth(), b.depth()));
-        for (Placement p : sorted) if (p.locale == null && !Placement.scenery(p.prefab) && !q.contains(p)) q.add(p);
+        Map<String, String> s = sheets;
+        for (Placement p : sorted) {
+            if (p.locale == null && !Placement.scenery(p.prefab) && !s.containsKey(p.prefab) && !q.contains(p)) q.add(p);
+        }
     }
 
     /** An outermost now has a locale: the buildings under it wait their turn. */
     private void registeredTop(String world, Placement top) {
-        if (!compoundable(top)) return;
         List<Placement> l = under.get(top.key());
         if (l != null) compound(world, l);
     }

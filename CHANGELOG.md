@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 (2026-12-17), Hytale 0.8.1 to 0.8.3
+
+- Fixed: a world could stop for good when a chunk near a player couldn't be loaded, for example when a block in it came from a mod that was since removed, and players were then dropped. Hal's Mapper no longer asks for a chunk the game has failed to load.
+- Fixed: with Proscenium, a Kweebec camp's houses, shops and pens are listed as places inside the camp.
+- Runs on Hytale 0.8.3 too.
+
 ## 1.1.0 (2026-12-16), Hytale 0.8.1 and 0.8.2
 
 - Runs on Hytale 0.8.1 and 0.8.2. It no longer runs on 0.7.7: keep 1.0.2 there.

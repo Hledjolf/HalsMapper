@@ -1591,12 +1591,90 @@ final class SelfTest {
         if (m.landmarks.camps != null && Knowledge.loaded("Hledjolf:KnowItAll")) check("one Field Notes entry per landmark place", this::oneEntry);
         // A quest QuestGenerator loads but never offers says only "Not available on this server" in the Quest Log.
         if (halsmapper.hytale.command.HmCommand.questGeneratorLoaded()) check("our quests are offered", this::questsOffered);
+        // CD-364, WJB-013: a chunk that failed to load near a player froze the world in the column keeper.
+        check("a chunk that failed to load doesn't stop the world", this::failedColumn);
         // Contract "spawners: live" (QG-087): another mod's search finds what the world has, with no /hm find before it.
         // Last: it wakes a chunk, whose grass and water then change on their own.
         check("findNearest spawner", () -> spawners(p));
     }
 
     private Hunt createdHunt;
+
+    /**
+     * Puts the game in the state Hal's Test Server's world froze in (CD-364): a column whose load failed and is on its
+     * back-off, far from the test's ground. Then:
+     * <ol>
+     *   <li>the column keeper's round for a stand-in player standing in it must return, and ask for nothing there;</li>
+     *   <li>the game's own section request for that column, on a spare thread, is expected to hang for good (the game
+     *       runs the failure handler on the calling thread while it holds the lock the handler waits for). A hang shows
+     *       the stand-in state is the real one; if the game no longer hangs, the result says so.</li>
+     * </ol>
+     * The spare thread stays parked, holding one section's lock at that far column, which nothing else asks for.
+     */
+    private String failedColumn() throws Exception {
+        ChunkStore cs = w.getChunkStore();
+        int cx = 1000, cz = 1000;
+        long idx = ChunkUtil.indexChunk(cx, cz);
+        String grid = "com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid";
+        Class<?> gridClass = Class.forName(grid);
+        Class<?> loadState = Class.forName(grid + "$LoadState");
+        Class<?> columnState = Class.forName(grid + "$ChunkLoadState");
+        String injected = onWorld(() -> {
+            try {
+                java.lang.reflect.Field chunksF = gridClass.getDeclaredField("chunks");
+                chunksF.setAccessible(true);
+                Object chunks = chunksF.get(cs);
+                if (chunks.getClass().getMethod("get", long.class).invoke(chunks, idx) != null) return "already known";
+                java.lang.reflect.Constructor<?> c = columnState.getDeclaredConstructor(long.class);
+                c.setAccessible(true);
+                Object st = c.newInstance(idx);
+                for (Object[] f : new Object[][] {{"throwable", new RuntimeException("stand-in for a chunk that can't be read")},
+                        {"failedWhen", System.nanoTime()}, {"failedCounter", 1000}}) {
+                    java.lang.reflect.Field fd = loadState.getDeclaredField((String) f[0]);
+                    fd.setAccessible(true);
+                    fd.set(st, f[1]);
+                }
+                chunks.getClass().getMethod("put", long.class, Object.class).invoke(chunks, idx, st);
+                return null;
+            } catch (ReflectiveOperationException e) {
+                return e.toString();
+            }
+        });
+        expect(injected == null, "couldn't stand in a failed column: " + injected);
+        WorldState ws;
+        synchronized (m.lock) {
+            ws = m.world(world);
+        }
+        long askedBefore = ws.columns.asked();
+        com.hypixel.hytale.server.core.universe.world.storage.ViewSphere v =
+            new com.hypixel.hytale.server.core.universe.world.storage.ViewSphere(cx, 3, cz, 4);
+        long t0 = System.nanoTime();
+        CompletableFuture<Void> round = new CompletableFuture<>();
+        w.execute(() -> {
+            try {
+                ws.columns.round(List.of(v));
+                round.complete(null);
+            } catch (Throwable e) {
+                round.completeExceptionally(e);
+            }
+        });
+        try {
+            round.get(15, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("the keeper's round didn't return in 15 s: the world's thread is stuck");
+        }
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        long asked = onWorld(() -> ws.columns.asked()) - askedBefore;
+        expect(asked == 0, "the keeper asked for " + asked + " sections of a column that isn't loaded");
+        Thread game = new Thread(() -> cs.getChunkSectionReferenceAsync(cx, 3, cz, 0), "halsmapper-failedcolumn-game");
+        game.setDaemon(true);
+        game.start();
+        game.join(5000);
+        String gameSays = game.isAlive()
+            ? "the game's own request for it hangs (as on the test server)"
+            : "the game's own request for it returned (the game no longer hangs here)";
+        return "keeper round " + ms + " ms, asked for nothing there; " + gameSays;
+    }
 
     private static String statuses(ChangeReport rep) {
         Map<String, Integer> n = new LinkedHashMap<>();

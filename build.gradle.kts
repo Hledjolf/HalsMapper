@@ -2,7 +2,7 @@
 // core/ and api/ are plain Java compiled for Java 17; adapters/hytale/ is the Hytale plugin on Java 25.
 plugins { base }
 
-val releaseVersion = "1.1.0"
+val releaseVersion = "1.1.1"
 
 // ---- Dev build version (MOD-FOLDER-STANDARD.md 1.28, "Dev builds"), after CommandDeck's and SpellCrafter's.
 // An unreleased build is <releaseVersion>+dev.<commit count>, worked out from git when the build runs; nothing is
@@ -222,7 +222,7 @@ tasks.register("releaseCandidate") {
             |  "mod": "HalsMapper",
             |  "version": "$v",
             |  "game": "hytale",
-            |  "game_versions": ["0.8.1", "0.8.2"],
+            |  "game_versions": ["0.8.1", "0.8.2", "0.8.3"],
             |  "kind": "feature",
             |  "built": "$built",
             |  "commit": "$commit",
