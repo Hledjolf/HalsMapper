@@ -108,9 +108,28 @@ public final class Candidates {
         }
     }
 
-    /** {@code <world>/<what>/<x>,<y>,<z>}: KnowItAll's subject ids may hold any of these. */
+    /** {@code <world>.<what>.<x>,<y>,<z>}. Never a slash: another mod reads the mod's id as everything before the last one. */
     static String id(String world, String what, Pos p) {
-        return world.replace('/', '_').replace(' ', '_') + "/" + what + "/" + p.x + "," + p.y + "," + p.z;
+        return noSlash(world.replace('/', '_').replace(' ', '_') + "/" + what + "/" + p.x + "," + p.y + "," + p.z);
+    }
+
+    /** An id as it was up to 1.1.1, {@code <world>/<what>/<x>,<y>,<z>}, as it is now. */
+    static String noSlash(String id) {
+        return id == null ? null : id.replace('/', '.');
+    }
+
+    /**
+     * A set piece another mod put up and registered with Proscenium: its sheet's last part gives the noun
+     * ({@code landmark.noun.place.nativity}). Always a landmark, and KnowItAll knows it by the place's own subject.
+     */
+    public static Candidate setPiece(String world, String sheet, String locale, Pos anchor, Pos min, Pos max) {
+        String what = sheet.substring(sheet.lastIndexOf('/') + 1);
+        Candidate c = new Candidate(id(world, "set-" + what, anchor), Candidate.SET, anchor, 1000, 2, "landmark.noun.place." + what);
+        c.bounds.add(min.x, min.y, min.z);
+        c.bounds.add(max.x, max.y, max.z);
+        c.always = true;
+        c.locale = locale;
+        return c;
     }
 
     /**

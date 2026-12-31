@@ -1,0 +1,76 @@
+{
+  "format": "questgenerator.quests",
+  "format_version": "1.1",
+  "kind": "quest",
+  "id": "whats-new-1-2",
+  "type": "side",
+  "title": "halsmapper.quest.new12.title",
+  "summary": "halsmapper.quest.new12.summary",
+  "showcase": {
+    "kind": "whats_new",
+    "version": "1.2.0"
+  },
+  "zone": 1,
+  "band": "errand",
+  "scope": {
+    "progress": "personal"
+  },
+  "availability": {
+    "start": "command",
+    "repeat": "always"
+  },
+  "steps": [
+    {
+      "id": "route",
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "halsmapper.routed",
+            "within": 30
+          },
+          "show": "halsmapper.quest.new12.route.show",
+          "hint": "halsmapper.quest.new12.route.hint"
+        }
+      ],
+      "journal": "halsmapper.quest.new12.route"
+    },
+    {
+      "id": "map",
+      "requires": {
+        "type": "step",
+        "step": "route",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "halsmapper.routed",
+            "shown": true,
+            "within": 30
+          },
+          "show": "halsmapper.quest.new12.map.show",
+          "hint": "halsmapper.quest.new12.map.hint"
+        }
+      ],
+      "journal": "halsmapper.quest.new12.map"
+    },
+    {
+      "id": "done",
+      "requires": {
+        "type": "step",
+        "step": "map",
+        "is": "complete"
+      },
+      "on_start": [
+        {
+          "do": "message",
+          "line": "halsmapper.quest.new12.done",
+          "style": "popup"
+        }
+      ],
+      "terminal": "complete"
+    }
+  ]
+}

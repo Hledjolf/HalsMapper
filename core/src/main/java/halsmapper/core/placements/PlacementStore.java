@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 
 /**
  * One world's placements (V1.1 §2.9.11 d): every one the generator was asked about, scenery included, by key; each chunk's
@@ -37,6 +36,8 @@ public final class PlacementStore {
     private final Map<String, List<Placement>> groups = new LinkedHashMap<>();
     /** Members whose group's id changed, or whose group grew from one: to be registered again. */
     private final Set<Placement> regrouped = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Grouped pieces under every chunk their box covers, to find what touches a new piece. Not saved. */
+    private final Map<Long, List<Placement>> grouped = new HashMap<>();
 
     /** @param chunkShift a chunk's width as a power of two (5 for 32 blocks) */
     public PlacementStore(String key, int chunkShift) {
@@ -104,12 +105,16 @@ public final class PlacementStore {
         java.util.TreeSet<String> touching = new java.util.TreeSet<>((a, b) -> Integer.compare(age(a), age(b)));
         Box x = p.bounds;
         int g = Placement.GAP + 1;
+        // By the chunks each grouped piece's box covers, not the chunks that have reported it so far: a long piece
+        // reported by one chunk can touch a piece reported by a chunk its box reaches but that hasn't been asked yet.
         for (int cx = chunkOf(x.minX - g); cx <= chunkOf(x.maxX + g); cx++)
             for (int cz = chunkOf(x.minZ - g); cz <= chunkOf(x.maxZ + g); cz++) {
-                List<Placement> l = byChunk.get(pack(cx, cz));
+                List<Placement> l = grouped.get(pack(cx, cz));
                 if (l == null) continue;
                 for (Placement o : l) if (o != p && o.group != null && o.touches(p)) touching.add(o.group);
             }
+        if (p.group != null) touching.add(p.group);
+        else index(p);
         if (touching.isEmpty()) {
             p.group = p.key();
             List<Placement> one = new ArrayList<>();
@@ -119,9 +124,13 @@ public final class PlacementStore {
         }
         String oldest = touching.first();
         List<Placement> into = groups.get(oldest);
-        if (into.size() == 1) regrouped.add(into.get(0));
-        p.group = oldest;
-        into.add(p);
+        if (p.group == null) {
+            if (into.size() == 1) regrouped.add(into.get(0));
+            p.group = oldest;
+            into.add(p);
+        } else if (touching.size() > 1 && into.size() == 1) {
+            regrouped.add(into.get(0));
+        }
         for (String younger : touching) {
             if (younger.equals(oldest)) continue;
             for (Placement m : groups.remove(younger)) {
@@ -130,6 +139,14 @@ public final class PlacementStore {
                 regrouped.add(m);
             }
         }
+    }
+
+    /** Lists a grouped piece under every chunk its box covers. */
+    private void index(Placement p) {
+        Box x = p.bounds;
+        for (int cx = chunkOf(x.minX); cx <= chunkOf(x.maxX); cx++)
+            for (int cz = chunkOf(x.minZ); cz <= chunkOf(x.maxZ); cz++)
+                grouped.computeIfAbsent(pack(cx, cz), k -> new ArrayList<>()).add(p);
     }
 
     private int age(String group) {
@@ -263,21 +280,51 @@ public final class PlacementStore {
      * Lines: the header, {@code key <key>}, {@code asked <cx>:<cz> ...}, then one {@code p} line a placement, parents
      * first: prefab, origin, yaw, box, fitted, origin height, the parent's line number among the {@code p} lines (-1 for
      * none), then its chunks.
+     *
+     * <p>The store is locked only to copy: which chunks were asked and the groups at once, then the chunks' lists a few at
+     * a time. That's safe because an asked chunk's list doesn't change again; a chunk asked meanwhile is left for the next
+     * save. Making the text took a third of a second on a lived-in world, and whoever needed the store waited for it.
      */
-    public synchronized String write() {
+    public String write() {
+        long[] cs;
+        Map<String, List<Placement>> gs = new LinkedHashMap<>();
+        synchronized (this) {
+            cs = new long[asked.size()];
+            int n = 0;
+            for (long c : asked) cs[n++] = c;
+            for (Map.Entry<String, List<Placement>> e : groups.entrySet()) gs.put(e.getKey(), new ArrayList<>(e.getValue()));
+        }
+        java.util.Arrays.sort(cs);
         StringBuilder b = new StringBuilder(HEADER).append('\n').append("key ").append(key).append('\n').append("asked");
-        for (long c : new TreeSet<>(asked)) b.append(' ').append((int) (c >> 32)).append(':').append((int) c);
+        for (long c : cs) b.append(' ').append((int) (c >> 32)).append(':').append((int) c);
         b.append('\n');
         Map<Placement, List<Long>> chunks = new IdentityHashMap<>();
-        for (Map.Entry<Long, List<Placement>> e : byChunk.entrySet())
-            for (Placement p : e.getValue()) chunks.computeIfAbsent(p, k -> new ArrayList<>()).add(e.getKey());
+        List<Placement> order = new ArrayList<>();
+        for (int from = 0; from < cs.length; from += COPY_CHUNKS) {
+            int to = Math.min(cs.length, from + COPY_CHUNKS);
+            List<List<Placement>> lists = new ArrayList<>(COPY_CHUNKS);
+            synchronized (this) {
+                for (int i = from; i < to; i++) lists.add(new ArrayList<>(byChunk.getOrDefault(cs[i], List.of())));
+            }
+            for (int i = from; i < to; i++)
+                for (Placement p : lists.get(i - from)) chunks.computeIfAbsent(p, k -> {
+                    order.add(k);
+                    return new ArrayList<>();
+                }).add(cs[i]);
+        }
         Map<Placement, Integer> index = new IdentityHashMap<>();
-        for (Placement p : byKey.values()) line(b, p, index, chunks);
+        for (Placement p : order) line(b, p, index, chunks);
         // Groups, oldest first: each member's p-line number and the group's id.
-        for (Map.Entry<String, List<Placement>> e : groups.entrySet())
-            for (Placement p : e.getValue()) b.append("g ").append(index.get(p)).append('\t').append(e.getKey()).append('\n');
+        for (Map.Entry<String, List<Placement>> e : gs.entrySet())
+            for (Placement p : e.getValue()) {
+                Integer i = index.get(p);
+                if (i != null) b.append("g ").append(i).append('\t').append(e.getKey()).append('\n');
+            }
         return b.toString();
     }
+
+    /** Chunks whose lists {@link #write} copies under the lock at a time. */
+    static final int COPY_CHUNKS = 64;
 
     private void line(StringBuilder b, Placement p, Map<Placement, Integer> index, Map<Placement, List<Long>> chunks) {
         if (index.containsKey(p)) return;
@@ -342,8 +389,11 @@ public final class PlacementStore {
                 s.asked.add(pack(Integer.parseInt(c.substring(0, colon)), Integer.parseInt(c.substring(colon + 1))));
             }
             // Kept before groups were (or under other patterns): grouped now, in the order they were found.
+            for (Placement p : order) if (p.group != null) s.index(p);
             for (Placement p : order) if (p.group == null && p.groupedKind()) s.join(p);
             s.regrouped.clear();
+            // Kept by a build that missed some touching pieces: groups that touch join, and are registered again.
+            for (Placement p : order) if (p.group != null) s.join(p);
             return s;
         } catch (RuntimeException e) {
             return new PlacementStore(key, chunkShift);

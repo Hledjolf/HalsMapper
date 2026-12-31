@@ -9,7 +9,6 @@ import halsmapper.core.prefab.SignatureSet;
 import halsmapper.core.survey.AreaJob;
 import halsmapper.core.survey.Survey;
 import halsmapper.core.work.Slice;
-import halsmapper.core.work.Stepper;
 import halsmapper.core.world.ChunkSource;
 import halsmapper.core.world.WorldView;
 
@@ -24,7 +23,7 @@ import java.util.function.Supplier;
  * view is checked for landmarks they haven't seen. A few unmatched chunks near players are matched each round, so prefab
  * landmarks appear as players explore without a burst of work.
  */
-public final class LandmarkJob implements Stepper {
+public final class LandmarkJob implements halsmapper.core.work.LockedInParts {
     /** Blocks around a player whose places are candidates. */
     public static final int AROUND = 128;
     /** Blocks around a player whose chunks are matched for prefabs, a few a round. */
@@ -69,6 +68,14 @@ public final class LandmarkJob implements Stepper {
     private WorldView view;
     private int[] matchingChunk;
     private int matched;
+    /** The round's candidates and prefab hits as they're gathered, and the chunk to gather from next. */
+    private List<Candidate> found;
+    private List<PrefabHit> hits;
+    private int hitChunk;
+    private LandmarkBook.Considering considering;
+    /** The landmarks to look for, and how many are done. */
+    private List<Landmark> near;
+    private int looked;
 
     /** {@code players} and {@code eyes} side by side; {@code extra}: candidates from elsewhere (the generator's unique prefabs). */
     public LandmarkJob(String world, ChunkSource src, Survey survey, SignatureSet signatures, Families families, Candidates.Rules rules,
@@ -90,6 +97,14 @@ public final class LandmarkJob implements Stepper {
         this.now = now;
     }
 
+    /** Diagnostics: the longest time each part of a step took. */
+    private final halsmapper.core.work.PartTimes parts = new halsmapper.core.work.PartTimes("match", "area", "network", "gather", "consider", "look");
+
+    /** The longest time each part of a step took, for diagnostics. */
+    public String timings() {
+        return parts.toString();
+    }
+
     @Override
     public Supplier<Object> computation() {
         if (area != null) return area.computation();
@@ -98,9 +113,30 @@ public final class LandmarkJob implements Stepper {
 
     @Override
     public Status step(Slice slice) {
+        return step(slice, HELD);
+    }
+
+    /** Under the lock but for what the area's survey does without it (reading the world). */
+    @Override
+    public Status step(Slice slice, Guard lock) {
+        while (true) {
+            Status s = lock.under(() -> guarded(slice));
+            if (s != null) return s;
+            long t = slice.microsLeft();
+            Status a = area.step(slice, lock);
+            parts.note(1, t, slice);
+            if (a == Status.CONTINUE || a == Status.COMPUTE) return a;
+            stage = 2;
+            if (slice.expired()) return Status.CONTINUE;
+        }
+    }
+
+    /** A step's own work: its status, or null when {@link #area} is to go on. */
+    private Status guarded(Slice slice) {
         while (at < eyes.size()) {
             Pos eye = eyes.get(at);
-            int size = src.sectionSize();
+            int size = src.sectionSize(), began = stage;
+            long t = slice.microsLeft();
             switch (stage) {
                 case 0: {
                     // A few chunks near the player that were never matched.
@@ -122,6 +158,7 @@ public final class LandmarkJob implements Stepper {
                         matching = new MatchJob(view, signatures, 0, next[0], next[0], src.minSection(), src.maxSection(), next[1], next[1]);
                     }
                     Status s = matching.step(slice);
+                    parts.note(0, t, slice);
                     if (s != Status.DONE) return s;
                     port.storeHits(matchingChunk[0], matchingChunk[1], matching.result());
                     matching = null;
@@ -135,29 +172,62 @@ public final class LandmarkJob implements Stepper {
                         break;
                     }
                     if (area == null) area = AreaJob.around(survey, eye.x, eye.z, AROUND, null);
-                    Status s = area.step(slice);
-                    if (s == Status.CONTINUE || s == Status.COMPUTE) return s;
-                    stage = 2;
+                    return null;
+                }
+                case 2: {
+                    found = new ArrayList<>();
+                    hits = new ArrayList<>();
+                    hitChunk = 0;
+                    if (area != null && area.network() != null) found.addAll(Candidates.fromNetwork(area.network(), world));
+                    area = null;
+                    stage = 3;
                     break;
                 }
-                default: {
-                    List<Candidate> cs = new ArrayList<>();
-                    if (area != null && area.network() != null) cs.addAll(Candidates.fromNetwork(area.network(), world));
-                    List<PrefabHit> hits = hitsAround(eye, size);
-                    cs.addAll(Candidates.fromPrefabs(hits, world, lang, families, rules == null ? null : rules.always));
+                case 3: {
+                    // A chunk's prefabs at a time.
+                    int r = AROUND / size + 1, wide = 2 * r + 1;
+                    if (hitChunk < wide * wide) {
+                        List<PrefabHit> h = port.hits(Math.floorDiv(eye.x, size) - r + hitChunk % wide, Math.floorDiv(eye.z, size) - r + hitChunk / wide);
+                        hitChunk++;
+                        if (h != null) {
+                            hits.addAll(h);
+                            found.addAll(Candidates.fromPrefabs(h, world, lang, families, rules == null ? null : rules.always));
+                        }
+                        break;
+                    }
+                    List<Candidate> cs = found;
                     if (rules != null) cs.addAll(rules.candidates(hits, world, eye.x - AROUND, eye.z - AROUND, eye.x + AROUND, eye.z + AROUND));
                     for (Candidate c : extra) {
                         long dx = c.pos.x - eye.x, dz = c.pos.z - eye.z;
                         if (dx * dx + dz * dz <= (long) LandmarkBook.SPACING[3] * LandmarkBook.SPACING[3] * 4) cs.add(c);
                     }
-                    book.consider(cs, now, changes);
-                    look(players.get(at), eye);
-                    area = null;
+                    considering = book.considering(cs, now, changes);
+                    found = null;
+                    hits = null;
+                    stage = 4;
+                    break;
+                }
+                case 4: {
+                    if (!considering.step()) break;
+                    considering = null;
+                    near = book.near(eye, LandmarkBook.SPACING[3], 2);
+                    looked = 0;
+                    stage = 5;
+                    break;
+                }
+                default: {
+                    if (looked < near.size()) {
+                        look(players.get(at), eye, near.get(looked++));
+                        break;
+                    }
+                    near = null;
                     stage = 0;
                     at++;
-                    if (slice.expired()) return Status.CONTINUE;
                 }
             }
+            parts.note(began, t, slice);
+            // Between any two grains: a round never runs far past its slice, nor holds the lock for it.
+            if (at < eyes.size() && slice.expired()) return Status.CONTINUE;
         }
         return Status.DONE;
     }
@@ -180,28 +250,14 @@ public final class LandmarkJob implements Stepper {
         return best;
     }
 
-    private List<PrefabHit> hitsAround(Pos eye, int size) {
-        List<PrefabHit> out = new ArrayList<>();
-        int r = AROUND / size + 1, cx0 = Math.floorDiv(eye.x, size), cz0 = Math.floorDiv(eye.z, size);
-        for (int cz = cz0 - r; cz <= cz0 + r; cz++) {
-            for (int cx = cx0 - r; cx <= cx0 + r; cx++) {
-                List<PrefabHit> h = port.hits(cx, cz);
-                if (h != null) out.addAll(h);
-            }
-        }
-        return out;
-    }
-
-    /** Landmarks of level 2 or more the player is in, or near with a clear line to: the first sighting is told. */
-    private void look(String player, Pos eye) {
-        for (Landmark l : book.near(eye, LandmarkBook.SPACING[3], 2)) {
-            if (book.hasSeen(player, l.id)) continue;
-            // In it, or standing on it (a roof, a village's ground: hm-1-1 s1.2), or near with a clear line to its middle or
-            // its top. A prefab's origin and middle are often in a wall or under the ground.
-            boolean in = on(l, eye);
-            boolean near = away2(l, eye) <= (long) SEE * SEE && (port.clear(eye, centre(l)) || port.clear(eye, top(l)));
-            if ((in || near) && book.see(player, l.id)) port.seen(player, l);
-        }
+    /** A landmark of level 2 or more the player is in, or near with a clear line to: the first sighting is told. */
+    private void look(String player, Pos eye, Landmark l) {
+        if (l.destroyed || book.hasSeen(player, l.id)) return;
+        // In it, or standing on it (a roof, a village's ground: hm-1-1 s1.2), or near with a clear line to its middle or
+        // its top. A prefab's origin and middle are often in a wall or under the ground.
+        boolean in = on(l, eye);
+        boolean close = away2(l, eye) <= (long) SEE * SEE && (port.clear(eye, centre(l)) || port.clear(eye, top(l)));
+        if ((in || close) && book.see(player, l.id)) port.seen(player, l);
     }
 
     /** In its bounds, or over them with up to {@link #ABOVE} blocks of give (standing on its roof). */

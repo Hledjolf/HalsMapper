@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "comment": "Hal's Mapper's marker icon names to the game's map marker images (Common/UI/WorldMap/MapMarkers in the game's assets). Probe P4 confirms the form the game expects. Unknown names fall back to poi.",
+  "comment": "Hal's Mapper's marker icon names to the game's map marker images (Common/UI/WorldMap/MapMarkers in the game's assets, or in this jar for names starting HalsMapper_). Probe P4 confirms the form the game expects. Unknown names fall back to poi.",
   "icons": {
     "poi": "Coordinate.png",
     "quest": "UserE.png",

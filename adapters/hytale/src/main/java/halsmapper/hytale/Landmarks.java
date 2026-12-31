@@ -96,8 +96,16 @@ public final class Landmarks {
             if (!e.getValue().dirty()) continue;
             Path f = m.worldFolder(e.getKey());
             if (f == null) continue;
-            batch.add(f.resolve("landmarks.json"), e.getValue().toJson().getBytes(StandardCharsets.UTF_8));
+            Map<String, Object> copy = e.getValue().copy();
+            batch.add(f.resolve("landmarks.json"), () -> Json.write(copy).getBytes(StandardCharsets.UTF_8));
             e.getValue().saved();
+        }
+    }
+
+    /** The set pieces standing in a world now (all of them), as other mods registered them. On its thread. */
+    void standing(String world, List<Candidate> there, long now) {
+        synchronized (m.lock) {
+            book(world).standing(there, now, changes(world));
         }
     }
 
@@ -113,6 +121,10 @@ public final class Landmarks {
             if (t == null || t.getPosition() == null) continue;
             ids.add(p.getUuid().toString());
             eyes.add(new Pos((int) Math.floor(t.getPosition().x), (int) Math.floor(t.getPosition().y) + 1, (int) Math.floor(t.getPosition().z)));
+        }
+        if (m.standIn(s.world) != null) {
+            ids.add("selftest-walker");
+            eyes.add(m.standIn(s.world));
         }
         if (camps != null) camps.round(s, eyes);
         if (ids.isEmpty()) return;

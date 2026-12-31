@@ -26,7 +26,7 @@ public final class LockWatch {
                     for (ThreadInfo ti : mx.dumpAllThreads(true, false, 0)) {
                         if (ti.getThreadState() != Thread.State.BLOCKED || ti.getLockInfo() == null
                             || ti.getLockInfo().getIdentityHashCode() != id) continue;
-                        ThreadInfo owner = mx.getThreadInfo(ti.getLockOwnerId(), 12);
+                        ThreadInfo owner = mx.getThreadInfo(ti.getLockOwnerId(), 64);
                         if (owner == null) continue;
                         StringBuilder b = new StringBuilder("; the lock was held by ").append(owner.getThreadName()).append(" at ");
                         int n = 0;

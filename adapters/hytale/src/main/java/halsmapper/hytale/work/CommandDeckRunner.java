@@ -98,10 +98,8 @@ public final class CommandDeckRunner implements WorkRunner {
             halsmapper.hytale.Mapper.Locked l = (halsmapper.hytale.Mapper.Locked) s;
             waitMs = l.lastWaitNanos / 1_000_000;
             s = l.inner;
-        }
-        if (s instanceof halsmapper.core.survey.SurveyJob) {
-            halsmapper.core.survey.SurveyJob j = (halsmapper.core.survey.SurveyJob) s;
-            parts = "; longest parts so far: " + j.timings() + "; " + j.state();
+            parts = l.parts();
+            if (!parts.isEmpty()) parts = "; longest parts so far: " + parts;
         }
         log.accept("slow step: " + s.getClass().getSimpleName() + " took " + ms + " ms (" + st + "), garbage collection "
             + gcMs + " ms during it" + (waitMs < 0 ? "" : ", waiting for Hal's Mapper's lock " + waitMs + " ms") + parts

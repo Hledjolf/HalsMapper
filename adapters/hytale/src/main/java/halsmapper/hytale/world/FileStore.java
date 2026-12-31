@@ -185,20 +185,57 @@ public final class FileStore implements Store {
         }
     }
 
-    /** Writes atomically: a temporary file beside the target, then a move over it. */
+    /** Waits before each retry of the move, in ms: about 1.5 s in all. */
+    static final long[] MOVE_RETRY_MS = {25, 50, 100, 200, 400, 800};
+
+    /**
+     * Writes atomically: a temporary file beside the target, then a move over it. On Windows the move fails while
+     * something else has the target open without sharing it, such as a virus scanner or the search indexer, for a
+     * moment (seen on Hal's Test Server during a world save, CD-370), so a failed move is tried again a few times
+     * before giving up. On giving up, the temporary file is removed and the old file stays as it was.
+     */
     public synchronized void writeBytes(Path p, byte[] data) {
         if (p == null) return;
+        Path tmp = p.resolveSibling(p.getFileName() + ".tmp");
         try {
             Files.createDirectories(p.getParent());
-            Path tmp = p.resolveSibling(p.getFileName() + ".tmp");
             Files.write(tmp, data);
-            try {
-                Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
-            }
         } catch (IOException e) {
             warn.accept("couldn't write " + p + ": " + e.getMessage());
+            return;
+        }
+        IOException last = null;
+        for (int attempt = 0; attempt <= MOVE_RETRY_MS.length; attempt++) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(MOVE_RETRY_MS[attempt - 1]);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            try {
+                move(tmp, p);
+                if (attempt > 0) warn.accept("wrote " + p + " on try " + (attempt + 1) + " (" + last.getMessage() + ")");
+                return;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        try {
+            Files.deleteIfExists(tmp);
+        } catch (IOException ignored) {
+            // The next save writes it again.
+        }
+        warn.accept("couldn't write " + p + " after " + (MOVE_RETRY_MS.length + 1) + " tries: "
+            + (last == null ? "interrupted" : last.getMessage()));
+    }
+
+    private static void move(Path tmp, Path p) throws IOException {
+        try {
+            Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 }

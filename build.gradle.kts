@@ -2,7 +2,7 @@
 // core/ and api/ are plain Java compiled for Java 17; adapters/hytale/ is the Hytale plugin on Java 25.
 plugins { base }
 
-val releaseVersion = "1.1.1"
+val releaseVersion = "1.2.0"
 
 // ---- Dev build version (MOD-FOLDER-STANDARD.md 1.28, "Dev builds"), after CommandDeck's and SpellCrafter's.
 // An unreleased build is <releaseVersion>+dev.<commit count>, worked out from git when the build runs; nothing is
@@ -20,7 +20,11 @@ val devCount = git("rev-list", "--count", "HEAD")
 val devCommit = git("rev-parse", "--short", "HEAD")
 val devDirty = git("status", "--porcelain", "--untracked-files=no", "--", "core", "api", "adapters", "workstub", "tests",
     "build.gradle.kts", "settings.gradle.kts", "gradle.properties")?.isNotEmpty() ?: false
-version = if (isReleaseBuild) releaseVersion else if (devCount == null) "$releaseVersion+dev" else "$releaseVersion+dev.$devCount"
+// A side branch's build is a held one: its version ends in the branch's name, and it never becomes the ready build.
+val devBranch = git("rev-parse", "--abbrev-ref", "HEAD")
+val heldBranch = devBranch?.takeIf { it != "HEAD" && it != "master" && !it.startsWith("release-") && !it.startsWith("hytale-") }
+version = if (isReleaseBuild) releaseVersion else if (devCount == null) "$releaseVersion+dev" else "$releaseVersion+dev.$devCount" +
+    (heldBranch?.let { "." + it.replace(Regex("[^A-Za-z0-9-]"), "-") } ?: "")
 fun jsonText(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 // The build record without its tests; markReady adds them to the frozen copy.
 fun buildRecordText(tests: String?) = "{\"version\": ${jsonText(version.toString())}, \"commit\": ${jsonText(devCommit ?: "unknown")}, " +
@@ -192,6 +196,8 @@ tasks.register("releaseCandidate") {
     val playtest = (findProperty("playtest") as String?) ?: "needed"
     val scenarios = (findProperty("scenarios") as String?) ?: "needed"
     val linkcheck = (findProperty("linkcheck") as String?) ?: "needed"
+    // -Pquality=<file>: the release-quality answers, copied into release.json as its "quality" field.
+    val quality = (findProperty("quality") as String?)?.let { "\n  \"quality\": " + file(it).readText().trim().replace("\r\n", "\n").replace("\n", "\n  ") + "," } ?: ""
     doFirst {
         if (v.contains("+dev")) throw GradleException("releaseCandidate needs -PreleaseBuild (version $v)")
         val contract = Regex("String VERSION = \"([^\"]+)\"").find(apiSrc.readText())?.groupValues?.get(1) ?: "?"
@@ -230,7 +236,8 @@ tasks.register("releaseCandidate") {
             |  "changelog": "CHANGES.md",
             |  "implements": {"halsmapper.places": "$contract"},
             |  "requires": {"CommandDeck": ">=1.3.0", "commanddeck.work": ">=1.0"},
-            |  "optional": {"QuestGenerator": ">=1.0.0", "questgenerator.quests": ">=1.0", "GenerousOperator": ">=1.1.0"},
+            |  "optional": {"QuestGenerator": ">=1.0.0", "questgenerator.quests": ">=1.0", "GenerousOperator": ">=1.1.0",
+            |    "KnowItAll": "*", "CustomAffordances": "*", "Proscenium": "*"},$quality
             |  "artifacts": {
             |    "github": ["$jar", "$zip", "$api", "$conf"],
             |    "curseforge": "$jar",
@@ -322,6 +329,10 @@ val markReady = tasks.register("markReady") {
     group = "verification"
     description = "Freezes a clean, tested dev jar in playtest/jars/ and writes ready: <version> in the playtest status file."
     dependsOn(readyJar, buildRecord)
+    // Wait for every project's tests, so their reports are this run's and not an earlier one's, and for the jar's
+    // contents check, so a jar that fails it is never frozen as ready.
+    dependsOn(allprojects.map { p -> p.tasks.withType<Test>() })
+    dependsOn(":adapters:hytale:checkJarContents")
     onlyIf { !isReleaseBuild }
     doLast {
         // A ready build that's waiting to be played (status: ready) isn't replaced by the next version's.
@@ -334,6 +345,7 @@ val markReady = tasks.register("markReady") {
         val why = when {
             devDirty -> "uncommitted changes"
             devCommit == null -> "not a git checkout"
+            heldBranch != null -> "a held build, on branch $heldBranch"
             testTasks.isEmpty() -> "no tests"
             waiting != null -> "$waiting is waiting to be played, and it's another version's"
             notRun.isNotEmpty() -> "tests didn't run: " + notRun.joinToString(", ") { it.path }

@@ -14,8 +14,11 @@ import halsmapper.core.blocks.NameTable;
 import halsmapper.core.world.ChunkSource;
 import halsmapper.core.world.SectionData;
 
-import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 /**
  * The core's {@link ChunkSource} over one Hytale world. Copies a section's cells into the core's arrays straight
@@ -43,7 +46,8 @@ public final class HytaleChunks implements ChunkSource {
     private final String build;
     private SectionReader reader;
     private final EnvironmentSection.ColumnRuns runs = new EnvironmentSection.ColumnRuns();
-    private final Map<Long, Short> counters = new HashMap<>();
+    /** Concurrent: a section is read without our lock. */
+    private final Map<Long, Short> counters = new java.util.concurrent.ConcurrentHashMap<>();
 
     public HytaleChunks(World world, HytaleBlocks tables, String build) {
         this.world = world;
@@ -77,6 +81,43 @@ public final class HytaleChunks implements ChunkSource {
     @Override
     public int maxSection() {
         return SECTIONS - 1;
+    }
+
+    /** The column holding (cx, cz) is in memory now: the game has its column reference. On the world's thread. */
+    public static boolean columnLoaded(ChunkStore cs, int cx, int cz) {
+        Ref<ChunkStore> column = cs.getChunkReference(ChunkUtil.indexChunk(cx, cz));
+        return column != null && column.isValid();
+    }
+
+    /**
+     * The one way Hal's Mapper asks the game for a section: the column first, then the section. A build check refuses
+     * the game's section load anywhere else. Call it on the world's thread.
+     *
+     * <p>Why: the game's {@code getChunkSectionReferenceAsync} holds the section's write lock while it hangs a failure
+     * handler on the column's load. If that load has already failed (a chunk that can't be read, such as one naming a
+     * block a removed mod gave), the handler runs at once, on the calling thread, and waits for the same lock for ever,
+     * and the world stops (seen on Hytale 0.8.3: CD-364, WJB-013). A loaded column answers with its reference, so the
+     * handler never runs. So here a column that isn't loaded is loaded on its own first (the column load fails cleanly),
+     * and its sections are asked for only once it's in, from a new world task.
+     *
+     * <p>The future fails when the column can't be loaded, and completes with null when the column loaded but is gone
+     * again by the time its turn on the world's thread comes. Any flags go to both loads.
+     */
+    public static CompletableFuture<Ref<ChunkStore>> loadSection(World world, int cx, int sy, int cz, int flags) {
+        ChunkStore cs = world.getChunkStore();
+        if (columnLoaded(cs, cx, cz)) return cs.getChunkSectionReferenceAsync(cx, sy, cz, flags);
+        Executor onWorld = world::execute;
+        return cs.getChunkReferenceAsync(ChunkUtil.indexChunk(cx, cz), flags).thenComposeAsync(column ->
+            column != null && column.isValid() && columnLoaded(cs, cx, cz)
+                ? cs.getChunkSectionReferenceAsync(cx, sy, cz, flags)
+                : CompletableFuture.completedFuture(null), onWorld);
+    }
+
+    /** {@link #loadSection} for every section of a column, bottom to top. On the world's thread. */
+    public static List<CompletableFuture<Ref<ChunkStore>>> loadColumn(World world, int cx, int cz, int flags) {
+        List<CompletableFuture<Ref<ChunkStore>>> out = new ArrayList<>(SECTIONS);
+        for (int sy = 0; sy < SECTIONS; sy++) out.add(loadSection(world, cx, sy, cz, flags));
+        return out;
     }
 
     static long key(int cx, int sy, int cz) {

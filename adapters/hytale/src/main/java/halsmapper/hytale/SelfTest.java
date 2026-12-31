@@ -154,7 +154,8 @@ final class SelfTest {
             return null;
         });
         com.hypixel.hytale.server.core.entity.entities.Player stand = new com.hypixel.hytale.server.core.entity.entities.Player();
-        prov.seed(stand, List.of(new HmMarkerProvider.Drawn("hm:selftest", "Coordinate.png", centre.x + 0.5, centre.y, centre.z + 0.5, "Self-test")));
+        prov.seed(stand, List.of(new HmMarkerProvider.Drawn("hm:selftest", "Coordinate.png", centre.x + 0.5, centre.y, centre.z + 0.5, "Self-test",
+            List.of(HmMarkerProvider.routeHere(centre, "Route here")))));
         List<Object> got = new ArrayList<>();
         Throwable[] thrown = new Throwable[1];
         com.hypixel.hytale.server.core.universe.world.worldmap.markers.MarkersCollector out =
@@ -180,12 +181,15 @@ final class SelfTest {
         expect(thrown[0] == null, "update threw off the world thread: " + thrown[0]);
         expect(!prov.hasWarned(), "update caught an error off the world thread (see the warning above)");
         expect(got.size() == 1, "markers drawn " + got.size() + ", expected 1");
+        com.hypixel.hytale.protocol.packets.worldmap.MapMarker drawnOne = got.isEmpty() ? null : (com.hypixel.hytale.protocol.packets.worldmap.MapMarker) got.get(0);
+        expect(drawnOne != null && drawnOne.contextMenuItems != null && drawnOne.contextMenuItems.length == 1, "the marker lost its right-click item");
+        expect(drawnOne.contextMenuItems[0].command.startsWith("hm route to "), "the menu's command must have no slash: " + drawnOne.contextMenuItems[0].command);
         boolean mapAlive = false;
         for (Thread th : Thread.getAllStackTraces().keySet()) {
             if (th.getName().startsWith("WorldMap - ") && th.isAlive()) mapAlive = true;
         }
         expect(mapAlive, "no live WorldMap thread");
-        return got.size() + " marker(s) drawn from a plain thread; snapshot holds " + prov.snapshotSize()
+        return got.size() + " marker(s) drawn from a plain thread, with a right-click item; snapshot holds " + prov.snapshotSize()
             + " player(s); WorldMap thread alive";
     }
 
@@ -795,6 +799,15 @@ final class SelfTest {
         return st;
     }
 
+    /** The area's records when the last graph was done. */
+    private long graphFrom;
+
+    private long signature(int cx0, int cz0, int cx1, int cz1) {
+        synchronized (m.lock) {
+            return m.world(world).surveyStore.signature(cx0, cz0, cx1, cz1);
+        }
+    }
+
     /**
      * One area through the survey (V1.1 §2.9): cold chunks surveyed (copy on the world thread, analysis on a
      * worker), then stitched. Reports wall time, world-thread time per chunk, worker time per chunk and the
@@ -817,7 +830,13 @@ final class SelfTest {
         Stepper.Status st = runJob("survey " + cx0 + "," + cz0 + ".." + cx1 + "," + cz1, a);
         long wall = (System.nanoTime() - t0) / 1_000_000;
         expect(st == Stepper.Status.DONE, "status " + st + " " + a.failure());
-        if (expectCached) expect(a.fromCache(), "expected the cached graph");
+        long was = graphFrom;
+        graphFrom = signature(cx0, cz0, cx1, cz1);
+        if (expectCached && !a.fromCache()) {
+            // Told apart by the caller: with the same records as last time, the cache should have answered.
+            throw new AssertionError("expected the cached graph (" + a.coldChunks() + " chunks to survey; records " + (was == graphFrom ? "as" : "changed since")
+                + " when the last one was done)");
+        }
         int cold = a.coldChunks();
         long game = gameMicros.get(), work = computeMicros.get();
         long perChunkWork = cold == 0 ? 0 : work / Math.max(1, computes.get() - 1) / 1000; // last compute is the stitch
@@ -1070,7 +1089,7 @@ final class SelfTest {
                 loads.add(onWorld(() -> cs.getChunkReferenceAsync(ChunkUtil.indexChunk(fx, fz))));
                 for (int sy = Math.max(0, v.y() - h); sy <= Math.min(top, v.y() + h); sy++) {
                     final int fy = sy;
-                    loads.add(onWorld(() -> cs.getChunkSectionReferenceAsync(fx, fy, fz)));
+                    loads.add(onWorld(() -> halsmapper.hytale.world.HytaleChunks.loadSection(w, fx, fy, fz, 0)));
                     sections++;
                 }
             }
@@ -1177,7 +1196,7 @@ final class SelfTest {
      */
     private static List<CompletableFuture<Ref<ChunkStore>>> sections(ChunkStore cs, int cx, int cz) {
         List<CompletableFuture<Ref<ChunkStore>>> out = new ArrayList<>();
-        for (int sy = 0; sy < halsmapper.hytale.world.HytaleChunks.SECTIONS; sy++) out.add(cs.getChunkSectionReferenceAsync(cx, sy, cz));
+        out.addAll(halsmapper.hytale.world.HytaleChunks.loadColumn(cs.getWorld(), cx, cz, 0));
         return out;
     }
 
@@ -1199,6 +1218,77 @@ final class SelfTest {
             }
         }
         return n;
+    }
+
+    /**
+     * A stand-in player walks east at a player's running pace, with the ground loaded around it as a view would, while the
+     * survey, the generator reader, the landmark rounds and the minute's save run as they do in play. Fails on any hold of
+     * our lock over the limit, unless the garbage collector ran in it. The first 30 seconds (classes loading, regions read)
+     * don't count. A plain thread that only spins for 2 ms at a time runs beside it: when its spins stretch too, a long hold
+     * is the machine's load, not our work.
+     */
+    private String lockWalk(String arg) throws Exception {
+        String[] a = arg.split(",");
+        int seconds = Integer.parseInt(a[0].trim()), x0 = a.length > 2 ? Integer.parseInt(a[1].trim()) : 0, z = a.length > 2 ? Integer.parseInt(a[2].trim()) : 0;
+        final int view = 5;
+        java.util.Set<Long> asked = new java.util.HashSet<>();
+        m.holds.watching = true;
+        long[] spins = {0, 0, 0};
+        Thread control = new Thread(() -> {
+            try {
+                while (m.standIn != null || spins[0] == 0) {
+                    long t0 = System.nanoTime(), took;
+                    while ((took = System.nanoTime() - t0) < 2_000_000) Thread.onSpinWait();
+                    spins[0]++;
+                    if (took > halsmapper.hytale.work.Holds.LIMIT_MS * 1_000_000) spins[1]++;
+                    spins[2] = Math.max(spins[2], took);
+                    Thread.sleep(20);
+                }
+            } catch (InterruptedException e) {
+                // The walk is over.
+            }
+        }, "HalsMapper-selftest-control");
+        control.setDaemon(true);
+        try {
+            for (int t = 0; t < seconds; t++) {
+                if (t == 30) {
+                    m.holds.clear();
+                    control.start();
+                }
+                int x = x0 + (int) (t * 5.5);
+                Integer ground = m.generator.groundHeight(world, x, z);
+                m.standIn = new Pos(x, (ground == null ? 120 : ground) + 2, z);
+                int cx = x >> 5, cz = z >> 5;
+                List<int[]> load = new ArrayList<>();
+                for (int dx = -view; dx <= view; dx++)
+                    for (int dz = -view; dz <= view; dz++)
+                        if (asked.add((((long) (cx + dx)) << 32) ^ ((cz + dz) & 0xffffffffL))) load.add(new int[] {cx + dx, cz + dz});
+                if (!load.isEmpty()) onWorld(() -> {
+                    for (int[] c : load) sections(w.getChunkStore(), c[0], c[1]);
+                    return null;
+                });
+                if (t % 60 == 59) for (String l : m.holds.report()) log.accept("SELFTEST   lock, " + (t + 1) + " s: " + l);
+                Thread.sleep(1000);
+            }
+        } finally {
+            m.standIn = null;
+        }
+        log.accept("SELFTEST   load: " + spins[1] + " of " + spins[0] + " spins of 2 ms by a plain thread took over " + halsmapper.hytale.work.Holds.LIMIT_MS
+            + " ms, longest " + spins[2] / 1000 + " us");
+        List<String> report = m.holds.report();
+        for (String l : report) log.accept("SELFTEST   lock: " + l);
+        for (String l : m.holds.longOnes()) log.accept("SELFTEST   long hold: " + l);
+        WorldState s;
+        synchronized (m.lock) {
+            s = m.world(world);
+        }
+        String did = seconds + " s, " + asked.size() + " chunks loaded, " + s.surveyStore.count() + " surveyed, " + m.generator.kept(world).size() + " placements";
+        expect(report.stream().anyMatch(l -> l.startsWith("survey")) && report.stream().anyMatch(l -> l.startsWith("landmarks")), "no survey or landmark job ran (" + did + ")");
+        // A thread that only spins is held up too on a loaded machine: then a long hold says nothing about our work.
+        expect(spins[1] * 1000 <= spins[0] * 5, "NO VERDICT, the machine was loaded: " + spins[1] + " of " + spins[0] + " control spins ran long (" + did + ")");
+        List<String> broken = m.holds.broken("the minute's save");
+        expect(broken.isEmpty(), broken + " (" + did + ")");
+        return did;
     }
 
     private void run() {
@@ -1249,9 +1339,22 @@ final class SelfTest {
                 census(cen);
                 return;
             }
+            // -Dhalsmapper.p18=<radius in chunks>[,cx,cz]: probe P18's headless half, on the generator only.
+            String p18 = System.getProperty("halsmapper.p18");
+            if (p18 != null && !p18.isEmpty()) {
+                new P18Probe(w, log).run(p18);
+                return;
+            }
             String wc = System.getProperty("halsmapper.walkCheck");
             if (wc != null && !wc.isEmpty()) {
                 walkCheck(wc);
+                return;
+            }
+            // -Dhalsmapper.lockWalk=<seconds>[,x,z]: a stand-in player walks east while our lock is watched.
+            String walk = System.getProperty("halsmapper.lockWalk");
+            if (walk != null && !walk.isEmpty()) {
+                check("no work of ours holds the lock for long", () -> lockWalk(walk));
+                log.accept("SELFTEST DONE " + passed + "/" + total + " passed");
                 return;
             }
             String dump = System.getProperty("halsmapper.dumpNodes");
@@ -1400,7 +1503,18 @@ final class SelfTest {
             }
         });
         check("survey 5x5 cold", () -> survey(-2, -2, 2, 2, false));
-        check("survey 5x5 cached", () -> survey(-2, -2, 2, 2, true));
+        check("survey 5x5 cached", () -> {
+            // The background survey may still store a chunk of its own in here, even while the graph is being made: then it's
+            // rightly made again. With nothing changing any more, the cache must answer.
+            for (int i = 0; ; i++) {
+                try {
+                    return survey(-2, -2, 2, 2, true);
+                } catch (AssertionError e) {
+                    if (i == 4 || !String.valueOf(e.getMessage()).startsWith("expected the cached graph")) throw e;
+                    log.accept("SELFTEST   " + e.getMessage() + "; asking again");
+                }
+            }
+        });
         check("survey r96 new ground", () -> {
             // 400 blocks out: never loaded, so every chunk comes from the generator (V1.1 §2.9.4).
             int s = 32, r = 96, x = 400, z = 400;
@@ -1591,6 +1705,7 @@ final class SelfTest {
         if (m.landmarks.camps != null && Knowledge.loaded("Hledjolf:KnowItAll")) check("one Field Notes entry per landmark place", this::oneEntry);
         // A quest QuestGenerator loads but never offers says only "Not available on this server" in the Quest Log.
         if (halsmapper.hytale.command.HmCommand.questGeneratorLoaded()) check("our quests are offered", this::questsOffered);
+        check("routed condition", this::routedCondition);
         // CD-364, WJB-013: a chunk that failed to load near a player froze the world in the column keeper.
         check("a chunk that failed to load doesn't stop the world", this::failedColumn);
         // Contract "spawners: live" (QG-087): another mod's search finds what the world has, with no /hm find before it.
@@ -1666,6 +1781,7 @@ final class SelfTest {
         long ms = (System.nanoTime() - t0) / 1_000_000;
         long asked = onWorld(() -> ws.columns.asked()) - askedBefore;
         expect(asked == 0, "the keeper asked for " + asked + " sections of a column that isn't loaded");
+        // The game's own call, on purpose and on a spare thread, to show it still hangs. section-load-check: allowed
         Thread game = new Thread(() -> cs.getChunkSectionReferenceAsync(cx, 3, cz, 0), "halsmapper-failedcolumn-game");
         game.setDaemon(true);
         game.start();
@@ -1840,6 +1956,22 @@ final class SelfTest {
         return fine.isEmpty() ? "none dormant" : "dormant only for missing mods: " + String.join(" | ", fine);
     }
 
+    /** The condition the showcase quest's steps complete on: false before, true once a way is found, and apart from "shown". */
+    private String routedCondition() {
+        hledjolf.conditions.api.Conditions lib = hledjolf.conditions.api.Conditions.lookup();
+        String who = java.util.UUID.randomUUID().toString();
+        String found = "{\"type\": \"halsmapper.routed\", \"within\": 30}", shown = "{\"type\": \"halsmapper.routed\", \"shown\": true, \"within\": 30}";
+        expect(lib.validate(found).isEmpty() && lib.validate(shown).isEmpty(), "problems " + lib.validate(found) + lib.validate(shown));
+        var ctx = hledjolf.conditions.api.Context.of(who);
+        StringBuilder said = new StringBuilder();
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) m.routed.had(who, world, i == 2);
+            said.append(lib.evaluate(found, ctx).answer()).append('/').append(lib.evaluate(shown, ctx).answer()).append(' ');
+        }
+        expect(said.toString().equals("FALSE/FALSE TRUE/FALSE TRUE/TRUE "), "found/shown before, after a way, after marking it: " + said);
+        return "found/shown before, after a way, after marking it: " + said.toString().trim();
+    }
+
     /**
      * V1.1 2.9.11 e (HM-D103): a landmark whose placement Proscenium registered keeps its locale, and a player who sees it
      * has one entry in Field Notes, the place's, not ours. Rounds until some landmark is linked (or 90 s), then a stand-in
@@ -1989,9 +2121,11 @@ final class SelfTest {
             BlockType planks = BlockType.fromString(planksKey), air = BlockType.fromString(BlockType.EMPTY_KEY);
             int planksId = map.getIndex(planksKey), airId = map.getIndex(BlockType.EMPTY_KEY);
             int edited = 0;
-            int ty = ground(4, 16) - 6;
+            int[] at = solidRun();
+            int ty = at[0], tz = at[1];
             for (int x = 4; x < 12; x++)
-                for (int y = ty; y < ty + 2; y++) edited += set(cs, x, y, 16, airId, air);
+                for (int y = ty; y < ty + 2; y++) edited += set(cs, x, y, tz, airId, air);
+            if (edited != 16) throw new AssertionError("dug " + edited + " of the tunnel's 16 cells at y " + ty + ", z " + tz);
             int by = ground(22, 22) + 1;
             for (int x = 21; x <= 23; x++)
                 for (int z = 21; z <= 23; z++)
@@ -1999,8 +2133,34 @@ final class SelfTest {
                         boolean shell = x == 21 || x == 23 || z == 21 || z == 23 || y == by || y == by + 2;
                         if (shell) edited += set(cs, x, y, z, planksId, planks);
                     }
-            return edited + " cells set (tunnel y " + ty + ", box on y " + by + ", " + planksKey + ")";
+            return edited + " cells set (tunnel y " + ty + ", z " + tz + ", box on y " + by + ", " + planksKey + ")";
         });
+    }
+
+    /**
+     * Where the scripted tunnel goes, as {y, z}: x 4 to 11, two high, every cell rock or soil, so the dig is a tunnel's
+     * and not the rim of a cave that was there already. The nearest to 6 below the ground first, then deeper, then
+     * rows beside it.
+     */
+    private int[] solidRun() {
+        WorldState ws;
+        synchronized (m.lock) {
+            ws = m.world(world);
+        }
+        halsmapper.core.world.WorldView v = new halsmapper.core.world.WorldView(ws.chunks);
+        for (int z = 16; z >= 4; z -= 2) {
+            int top = ground(4, z) - 6;
+            for (int y = top; y > top - 30; y--) {
+                boolean solid = true;
+                for (int x = 4; x < 12 && solid; x++)
+                    for (int h = y; h < y + 2 && solid; h++) {
+                        halsmapper.core.blocks.BlockInfo b = v.info(x, h, z);
+                        solid = b != null && halsmapper.core.world.Heightmap.isTerrain(b);
+                    }
+                if (solid) return new int[] {y, z};
+            }
+        }
+        throw new AssertionError("no solid ground for the scripted tunnel near the centre");
     }
 
     private static int set(ChunkStore cs, int x, int y, int z, int id, BlockType t) {

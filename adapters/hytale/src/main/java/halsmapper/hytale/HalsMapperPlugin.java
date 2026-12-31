@@ -85,9 +85,7 @@ public final class HalsMapperPlugin extends JavaPlugin {
             providers.remove(e.getWorld().getName());
             Mapper m = mapper;
             if (m == null) return;
-            synchronized (m.lock) {
-                m.closeWorld(e.getWorld().getName());
-            }
+            m.closeWorld(e.getWorld().getName());
         });
     }
 
@@ -255,7 +253,8 @@ public final class HalsMapperPlugin extends JavaPlugin {
                     if ("1".equals(System.getProperty("halsmapper.selfTest"))) new SelfTest(m, this::info, this::provider).start();
                 }
             });
-            if (refused != null) warn("prefab signatures not built: " + refused);
+            // Reading the prefabs can outlast a short run: once the mod has shut down, a refusal is no fault.
+            if (refused != null && mapper == m) warn("prefab signatures not built: " + refused);
         } catch (Throwable e) {
             // Throwable: an Error on this background thread would otherwise vanish without a trace.
             getLogger().atWarning().withCause(e).log("[HalsMapper] reading prefabs failed");
@@ -270,10 +269,13 @@ public final class HalsMapperPlugin extends JavaPlugin {
             Mapper m = mapper;
             if (m == null) return;
             halsmapper.hytale.world.FileStore.Batch save = null;
+            long mark = m.holds.mark(), t0 = System.nanoTime();
             synchronized (m.lock) {
+                long t1 = System.nanoTime();
                 m.places.sweep();
                 if (tick % TickingThread.TPS == 0) m.book.expire();
                 if (tick % SAVE_EVERY_TICKS == 0) save = m.prepareSave();
+                m.holds.held(save != null ? "the minute's save" : "the tick", t1 - t0, System.nanoTime() - t1, mark);
             }
             // Encoded and written after the lock is let go: a job stepping on a world's thread must never wait on
             // the disk (an 82 ms step at the first save, self-test 2026-11-11).

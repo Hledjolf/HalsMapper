@@ -53,10 +53,11 @@ final class MapCommand {
         Route r = null;
         Network net = null;
         List<Pos> before = List.of();
+        HmCommand.LastRoute last = cmd.routes.get(c.id);
         WorldState ws;
         synchronized (m.lock) {
-            if (cmd.lastRoute != null) {
-                for (halsmapper.core.places.WalkRoute.Leg leg : cmd.lastRoute) {
+            if (last != null && last.legs() != null) {
+                for (halsmapper.core.places.WalkRoute.Leg leg : last.legs()) {
                     if (leg.overland() && r == null) {
                         before = leg.route.polyline;
                     } else if (!leg.overland() && !leg.route.nodes.isEmpty()) {
@@ -69,7 +70,7 @@ final class MapCommand {
             }
             ws = m.world(c.world.getName());
         }
-        if (r == null || net == null || ws == null || !c.world.getName().equals(cmd.lastRouteWorld)) {
+        if (r == null || net == null || ws == null || !c.world.getName().equals(last.world())) {
             c.tell("cmd.route.noRoute");
             return;
         }
@@ -104,29 +105,42 @@ final class MapCommand {
         int radius = m.settings.surveySearchRadius;
         AreaJob area = AreaJob.around(sv, h.start.x, h.start.z, radius, m.surveys.noWorkers());
         c.tell("cmd.map.working");
+        c.later();
         String refused = m.submit("map " + h.id, WorkRunner.Priority.NORMAL, w.getName(), c.id.toString(), area, st -> {
-            if (st != Stepper.Status.DONE || area.network() == null) {
-                c.tell("cmd.map.failed");
-                return;
+            try {
+                answer(m, c, h, ws, area, from, diff, st);
+            } finally {
+                c.answeredOne();
             }
-            Network net = area.network();
-            Route r = PathFinder.find(net, PathFinder.End.pos(from), PathFinder.End.node(h.siteId), null, PathOptions.defaults());
-            if (r == null) {
-                c.tell("cmd.route.none");
-                return;
-            }
-            MapMaker.Input in = input(m, ws, net, r, h.id);
-            in.treasure = h.sitePos;
-            if (h.entrancePos != null && !h.entrancePos.equals(h.start)) {
-                // From the survey's records where surveyed (the area job just surveyed the hunt's area), else the world.
-                OverlandPlanner.Plan plan = OverlandPlanner.plan(ws.surface(), h.start, h.entrancePos, new OverlandPlanner.Params());
-                in.overland.add(h.start);
-                in.overland.addAll(plan.cells);
-                in.overland.add(h.entrancePos);
-            }
-            write(m, c, "hunt-" + h.id, in, diff);
         });
-        if (refused != null) c.tell("cmd.failed", "why", refused);
+        if (refused != null) {
+            c.answeredOne();
+            c.tell("cmd.failed", "why", refused);
+        }
+    }
+
+    /** The hunt map's job has finished: draw the map, or say why not. */
+    private static void answer(Mapper m, HmCommand.Caller c, Hunt h, WorldState ws, AreaJob area, Pos from, String diff, Stepper.Status st) {
+        if (st != Stepper.Status.DONE || area.network() == null) {
+            c.tell("cmd.map.failed");
+            return;
+        }
+        Network net = area.network();
+        Route r = PathFinder.find(net, PathFinder.End.pos(from), PathFinder.End.node(h.siteId), null, PathOptions.defaults());
+        if (r == null) {
+            c.tell("cmd.route.none");
+            return;
+        }
+        MapMaker.Input in = input(m, ws, net, r, h.id);
+        in.treasure = h.sitePos;
+        if (h.entrancePos != null && !h.entrancePos.equals(h.start)) {
+            // From the survey's records where surveyed (the area job just surveyed the hunt's area), else the world.
+            OverlandPlanner.Plan plan = OverlandPlanner.plan(ws.surface(), h.start, h.entrancePos, new OverlandPlanner.Params());
+            in.overland.add(h.start);
+            in.overland.addAll(plan.cells);
+            in.overland.add(h.entrancePos);
+        }
+        write(m, c, "hunt-" + h.id, in, diff);
     }
 
     private static MapMaker.Input input(Mapper m, WorldState ws, Network net, Route r, String seed) {

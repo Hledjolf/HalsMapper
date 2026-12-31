@@ -68,10 +68,12 @@ public final class LandmarkBook {
 
     /**
      * Whether a placement is this landmark's own: the same prefab, with its origin at the landmark's position or inside its
-     * bounds (a landmark from a recorded placement has that placement's bounds).
+     * bounds (a landmark from a recorded placement has that placement's bounds), or named by the landmark's id: some prefabs'
+     * origins lie just outside their own blocks.
      */
     public static boolean isPlacement(Landmark l, String prefab, Pos origin) {
         if (l.prefab == null || !l.prefab.equals(prefab) || origin == null) return false;
+        if (l.id.endsWith("." + origin.x + "," + origin.y + "," + origin.z)) return true;
         return l.bounds.isEmpty() ? l.pos.equals(origin) : l.bounds.contains(origin.x, origin.y, origin.z);
     }
 
@@ -91,42 +93,80 @@ public final class LandmarkBook {
 
     /** Takes in candidates found around somewhere, issues the ones that qualify, and updates the names of those issued. */
     public void consider(List<Candidate> found, long now, Changes out) {
-        for (Candidate c : found) {
-            Candidate before = heard.get(c.id);
-            if (before == null || before.score < c.score) heard.put(c.id, c);
-            Landmark l = landmarks.get(c.id);
-            if (l != null) {
-                if (l.underground == null && c.underground != null) {
-                    l.underground = c.underground;
-                    dirty = true;
-                }
-                if (l.always != c.always) {
-                    l.always = c.always;
-                    dirty = true;
-                }
-                restate(l, c, now, out);
-            }
+        Considering c = considering(found, now, out);
+        while (!c.step()) { }
+    }
+
+    /** {@link #consider} a candidate at a time, for a job: the book may change between two steps. */
+    public Considering considering(List<Candidate> found, long now, Changes out) {
+        return new Considering(found, now, out);
+    }
+
+    /** See {@link #considering}. */
+    public final class Considering {
+        private final List<Candidate> found;
+        private final long now;
+        private final Changes out;
+        private List<Candidate> order;
+        /** 4: taking candidates in; then the level being chosen. */
+        private int level = 4;
+        private int next;
+
+        private Considering(List<Candidate> found, long now, Changes out) {
+            this.found = new ArrayList<>(found);
+            this.now = now;
+            this.out = out;
         }
-        List<Candidate> order = new ArrayList<>(found);
-        for (int level = 3; level >= 2; level--) {
+
+        /** One candidate; true when all are done. */
+        public boolean step() {
+            List<Candidate> list = level == 4 ? found : order;
+            if (next < list.size()) {
+                Candidate c = list.get(next++);
+                if (level == 4) take(c, now, out);
+                else choose(c, level, now, out);
+                return false;
+            }
+            next = 0;
+            if (--level < 2) return true;
             final int lv = level;
+            order = new ArrayList<>(found);
             order.sort((a, b) -> {
                 int s = Double.compare(b.scoreAt(lv), a.scoreAt(lv));
                 return s != 0 ? s : a.id.compareTo(b.id);
             });
-            for (Candidate c : order) {
-                if (c.maxLevel < level) continue;
-                Landmark l = landmarks.get(c.id);
-                if (l != null && l.level >= level) continue;
-                if (!room(c, level)) continue;
-                if (l == null) {
-                    l = issue(c, level, now);
-                    out.issued(l);
-                } else {
-                    l.level = level;
-                    dirty = true;
-                }
+            return false;
+        }
+    }
+
+    private void take(Candidate c, long now, Changes out) {
+        Candidate before = heard.get(c.id);
+        if (before == null || before.score < c.score) heard.put(c.id, c);
+        Landmark l = landmarks.get(c.id);
+        if (l != null) {
+            if (l.underground == null && c.underground != null) {
+                l.underground = c.underground;
+                dirty = true;
             }
+            if (l.always != c.always) {
+                l.always = c.always;
+                dirty = true;
+            }
+            restate(l, c, now, out);
+        }
+    }
+
+    private void choose(Candidate c, int level, long now, Changes out) {
+        if (c.maxLevel < level) return;
+        Landmark l = landmarks.get(c.id);
+        if (l != null && l.level >= level) return;
+        if (!room(c, level)) return;
+        if (l == null) {
+            l = issue(c, level, now);
+            out.issued(l);
+        } else {
+            l.level = level;
+            dirty = true;
         }
     }
 
@@ -173,6 +213,7 @@ public final class LandmarkBook {
         l.prefab = c.prefab;
         l.underground = c.underground;
         l.always = c.always;
+        l.locale = c.locale;
         l.ruined = c.integrity < RUINED;
         l.flooded = c.flooded;
         String state = state(l);
@@ -248,6 +289,29 @@ public final class LandmarkBook {
         return new String[] {"another", near.id};
     }
 
+    /**
+     * The set pieces standing in this world now, all of them: new ones are issued, one that's back stands again, and one
+     * that's no longer there is {@link Landmark#destroyed} until it is.
+     */
+    public void standing(List<Candidate> there, long now, Changes out) {
+        Set<String> ids = new TreeSet<>();
+        for (Candidate c : there) {
+            ids.add(c.id);
+            Landmark l = landmarks.get(c.id);
+            if (l == null) {
+                heard.put(c.id, c);
+                out.issued(issue(c, 2, now));
+                continue;
+            }
+            if (l.destroyed || !java.util.Objects.equals(l.locale, c.locale)) {
+                l.destroyed = false;
+                l.locale = c.locale;
+                dirty = true;
+            }
+        }
+        for (Landmark l : landmarks.values()) if (l.kind.equals(Candidate.SET) && !ids.contains(l.id)) destroy(l.id);
+    }
+
     /** A landmark is gone (its prefab broken up): kept, as past knowledge. */
     public boolean destroy(String id) {
         Landmark l = landmarks.get(id);
@@ -313,6 +377,11 @@ public final class LandmarkBook {
     // ---------------------------------------------------------------------------------------------------
 
     public String toJson() {
+        return Json.write(copy());
+    }
+
+    /** The saved form as plain values of its own, to be made into text later, away from the lock. */
+    public Map<String, Object> copy() {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("schema", 1L);
         List<Object> ls = new ArrayList<>();
@@ -358,9 +427,13 @@ public final class LandmarkBook {
         Map<String, Object> h = new LinkedHashMap<>();
         for (Map.Entry<String, TreeSet<String>> e : had.entrySet()) h.put(e.getKey(), new ArrayList<Object>(e.getValue()));
         o.put("had", h);
-        return Json.write(o);
+        return o;
     }
 
+    /**
+     * Reads a saved book. Ids with a slash (up to 1.1.1) are read as they are now, and who has seen those landmarks is
+     * begun again: KnowItAll never took the old ids, so the next sight is what puts them in Field Notes.
+     */
     public static LandmarkBook fromJson(String text) {
         LandmarkBook b = new LandmarkBook();
         Map<String, Object> o = Json.parseObject(text);
@@ -368,7 +441,9 @@ public final class LandmarkBook {
         if (ls != null) {
             for (Object x : ls) {
                 Map<String, Object> m = Json.obj(x);
-                Landmark l = new Landmark(Json.str(m, "id", null), Json.str(m, "kind", null), pos(m.get("pos")), ((Number) m.get("score")).doubleValue(),
+                String id = Json.str(m, "id", null);
+                if (id.indexOf('/') >= 0) b.dirty = true;
+                Landmark l = new Landmark(Candidates.noSlash(id), Json.str(m, "kind", null), pos(m.get("pos")), ((Number) m.get("score")).doubleValue(),
                     (int) Json.num(m, "level", 2));
                 if (m.get("min") != null) {
                     Pos a = pos(m.get("min")), z = pos(m.get("max"));
@@ -385,7 +460,7 @@ public final class LandmarkBook {
                 for (Object y : Json.arr(m.get("names"))) {
                     Map<String, Object> nm = Json.obj(y);
                     Landmark.Name n = new Landmark.Name(Json.str(nm, "id", null), Json.str(nm, "comparative", null), Json.str(nm, "state", null),
-                        Json.str(nm, "noun", null), Json.str(nm, "refersTo", null), Json.num(nm, "from", 0));
+                        Json.str(nm, "noun", null), Candidates.noSlash(Json.str(nm, "refersTo", null)), Json.num(nm, "from", 0));
                     n.until = Json.num(nm, "until", 0);
                     n.supersededBy = Json.str(nm, "supersededBy", null);
                     n.why = Json.str(nm, "why", null);
@@ -403,7 +478,12 @@ public final class LandmarkBook {
         if (s != null) {
             for (Map.Entry<String, Object> e : s.entrySet()) {
                 TreeSet<String> set = new TreeSet<>();
-                for (Object x : Json.arr(e.getValue())) set.add((String) x);
+                for (Object x : Json.arr(e.getValue())) {
+                    String id = (String) x;
+                    Landmark l = b.landmarks.get(Candidates.noSlash(id));
+                    // One Proscenium has a place for was always known by the place's subject.
+                    if (id.indexOf('/') < 0 || l != null && l.locale != null) set.add(Candidates.noSlash(id));
+                }
                 b.seen.put(e.getKey(), set);
             }
         }
@@ -411,7 +491,11 @@ public final class LandmarkBook {
         if (h != null) {
             for (Map.Entry<String, Object> e : h.entrySet()) {
                 TreeSet<String> set = new TreeSet<>();
-                for (Object x : Json.arr(e.getValue())) set.add((String) x);
+                for (Object x : Json.arr(e.getValue())) {
+                    String what = (String) x;
+                    // A sign of life's role may hold a slash of its own.
+                    set.add(what.startsWith("seen:") || what.startsWith("described:landmark:") ? Candidates.noSlash(what) : what);
+                }
                 b.had.put(e.getKey(), set);
             }
         }

@@ -1,0 +1,65 @@
+{
+  "format": "questgenerator.quests",
+  "format_version": "1.2",
+  "kind": "quest",
+  "id": "an-old-map",
+  "type": "side",
+  "title": "halsmapper.quest.oldmap.title",
+  "summary": "halsmapper.quest.oldmap.summary",
+  "showcase": { "kind": "integration", "with": ["Hledjolf:CustomAffordances"] },
+  "zone": 1,
+  "band": "errand",
+  "scope": { "progress": "personal" },
+  "availability": { "start": "offer", "repeat": "always" },
+  "engines": [ "affordances" ],
+  "things": { "shelf": { "kind": "block" }, "stand_in": { "kind": "block" } },
+  "aliases": {
+    "shelf": { "kind": "location", "anchor": "nearest",
+      "nearest": { "kind": "block", "radius": 64, "what": [
+        "Furniture_Bookshelf_Corner", "Furniture_Bookshelf_Left", "Furniture_Bookshelf_Middle", "Furniture_Bookshelf_Right",
+        "Furniture_Bookshelf_Single", "Furniture_Ancient_Bookshelf", "Furniture_Feran_Bookshelf", "Furniture_Human_Ruins_Bookshelf", "Furniture_Jungle_Bookshelf", "Furniture_Village_Bookcase" ] },
+      "otherwise": { "anchor": "player", "offset": [ 4, 0, 0 ] } }
+  },
+  "steps": [
+    {
+      "id": "search",
+      "on_start": [
+        { "do": "place_block", "block": "stand_in", "at": "shelf", "if": { "type": "filled", "alias": "shelf", "by": "otherwise" } },
+        { "do": "highlight", "alias": "shelf" }
+      ],
+      "objectives": [
+        { "type": "perform", "rule": "Hledjolf:HalsMapper/old_map_search", "at": "shelf", "block": "shelf", "count": 3,
+          "if_destroyed": "restore", "if_lost": "complete",
+          "show": "halsmapper.quest.oldmap.search.show", "hint": "halsmapper.quest.oldmap.search.hint" }
+      ],
+      "completes_on": { "type": "quest", "quest": "Hledjolf:HalsMapper/treasure-hunt", "is": "active" },
+      "journal": "halsmapper.quest.oldmap.search"
+    },
+    {
+      "id": "follow",
+      "requires": { "type": "step", "step": "search", "is": "complete" },
+      "objectives": [
+        { "type": "wait", "until": { "type": "quest", "quest": "Hledjolf:HalsMapper/treasure-hunt", "is": "complete" },
+          "show": "halsmapper.quest.oldmap.follow.show", "hint": "halsmapper.quest.oldmap.follow.hint" }
+      ],
+      "journal": "halsmapper.quest.oldmap.follow"
+    },
+    {
+      "id": "done",
+      "requires": { "type": "step", "step": "follow", "is": "complete" },
+      "on_start": [ { "do": "message", "line": "halsmapper.quest.oldmap.done", "style": "popup" } ],
+      "terminal": "complete"
+    }
+  ],
+  "bindings": {
+    "hytale": {
+      "things": {
+        "shelf": { "match": [
+          { "block": "Furniture_Bookshelf_Corner" }, { "block": "Furniture_Bookshelf_Left" }, { "block": "Furniture_Bookshelf_Middle" },
+          { "block": "Furniture_Bookshelf_Right" }, { "block": "Furniture_Bookshelf_Single" }, { "block": "Furniture_Ancient_Bookshelf" }, { "block": "Furniture_Feran_Bookshelf" }, { "block": "Furniture_Human_Ruins_Bookshelf" },
+          { "block": "Furniture_Jungle_Bookshelf" }, { "block": "Furniture_Village_Bookcase" } ] },
+        "stand_in": { "block": "Furniture_Bookshelf_Single" }
+      }
+    }
+  }
+}

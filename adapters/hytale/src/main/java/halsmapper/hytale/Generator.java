@@ -127,7 +127,7 @@ public final class Generator implements halsmapper.hytale.places.PlacesBridge.Pl
         final java.util.Set<Long> retried = new java.util.HashSet<>();
         volatile boolean failed;
         volatile boolean closed;
-        int savedAt = -1;
+        volatile int savedAt = -1;
         long spawnStarted;
         int spawnLeft = -1;
         volatile String spawnTook;
@@ -403,15 +403,16 @@ public final class Generator implements halsmapper.hytale.places.PlacesBridge.Pl
                 String here = w.getName() + " " + cx + " " + cz;
                 if (!here.equals(last.put(p.getUuid().toString(), here))) g.around(cx, cz, config.playerChunks);
             }
+            Pos walker = m.standIn(w);
+            if (walker != null) g.around(walker.x >> SHIFT, walker.z >> SHIFT, config.playerChunks);
         }
     }
 
-    void close(String world) {
+    /** The world is closing: what's to be written goes into the batch. */
+    void close(String world, FileStore.Batch b) {
         Ground g = grounds.get(world);
         if (g == null) return;
-        FileStore.Batch b = new FileStore.Batch();
-        save(b);
-        b.writeAll(m.files);
+        save(g, b);
         grounds.remove(world);
         g.closed = true;
         g.settle();
@@ -467,7 +468,8 @@ public final class Generator implements halsmapper.hytale.places.PlacesBridge.Pl
 
     /** The same; with {@code outermost}, only whole places (a village, not its houses): for landmarks (hm-1-1 s1.2). */
     public List<halsmapper.core.prefab.PrefabHit> hits(String world, int cx, int cz, boolean outermost) {
-        Ground g = ground(world);
+        // Not opened here: that reads the world's file, and jobs ask this under the lock. The heartbeat opens it.
+        Ground g = grounds.get(world);
         if (g == null || g.failed) return null;
         if (!g.store.asked(cx, cz)) {
             g.ask(List.of(new int[] {cx, cz}), false);
@@ -555,6 +557,12 @@ public final class Generator implements halsmapper.hytale.places.PlacesBridge.Pl
         return g == null ? Map.of() : g.store.unnamedCounts(named);
     }
 
+    /** Counts up each time the world's store changes; -1 for a world not being read. */
+    public int storeChanges(String world) {
+        Ground g = grounds.get(world);
+        return g == null ? -1 : g.store.changes();
+    }
+
     /** The worlds being read. */
     public List<String> worlds() {
         return new ArrayList<>(grounds.keySet());
@@ -596,19 +604,24 @@ public final class Generator implements halsmapper.hytale.places.PlacesBridge.Pl
 
     /** Each world whose store changed since it was last saved. */
     void save(FileStore.Batch b) {
-        for (Ground g : grounds.values()) {
+        for (Ground g : grounds.values()) save(g, b);
+    }
+
+    /** The store's text is made and packed when the batch is written, away from every lock. */
+    private void save(Ground g, FileStore.Batch b) {
+        if (g.store.changes() == g.savedAt) return;
+        Path f = m.worldFolder(g.name);
+        if (f == null) return;
+        b.add(f.resolve(FILE), () -> {
             int now = g.store.changes();
-            if (now == g.savedAt) continue;
-            Path f = m.worldFolder(g.name);
-            if (f == null) continue;
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (GZIPOutputStream z = new GZIPOutputStream(out)) {
                 z.write(g.store.write().getBytes(StandardCharsets.UTF_8));
             } catch (IOException e) {
-                continue;
+                throw new java.io.UncheckedIOException(e);
             }
-            b.add(f.resolve(FILE), out.toByteArray());
             g.savedAt = now;
-        }
+            return out.toByteArray();
+        });
     }
 }

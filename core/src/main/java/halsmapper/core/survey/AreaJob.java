@@ -18,7 +18,7 @@ import java.util.function.Supplier;
  *
  * <p>Progress is in chunks surveyed, plus one for the stitch.
  */
-public final class AreaJob implements Stepper {
+public final class AreaJob implements halsmapper.core.work.LockedInParts {
     private final Survey sv;
     private final int cx0, cz0, cx1, cz1;
     private SurveyJob cold;
@@ -169,6 +169,39 @@ public final class AreaJob implements Stepper {
 
     @Override
     public Status step(Slice slice) {
+        return step(slice, HELD);
+    }
+
+    /** Under the lock but for what its survey does without it (reading the world). */
+    @Override
+    public Status step(Slice slice, Guard lock) {
+        while (true) {
+            Status s = lock.under(() -> guarded(slice));
+            if (s != null) return s;
+            Status c = cold.step(slice, lock);
+            s = lock.under(() -> surveyed(slice, c));
+            if (s != null) return s;
+        }
+    }
+
+    /** After a step of the survey: what this step says, or null when every chunk is surveyed. */
+    private Status surveyed(Slice slice, Status s) {
+        slice.progress(cold.chunksDone(), coldTotal + 1L);
+        if (s == Status.COMPUTE) {
+            innerComp = cold.computation();
+            return Status.COMPUTE;
+        }
+        if (s == Status.FAILED) {
+            failure = cold.failure();
+            return Status.FAILED;
+        }
+        if (s != Status.DONE) return Status.CONTINUE;
+        phase = 1;
+        return null;
+    }
+
+    /** A step's own work: its status, or null when the survey is to go on. */
+    private Status guarded(Slice slice) {
         if (!areaLoaded) {
             Status ls = loadArea(slice);
             if (ls != null) return ls;
@@ -187,19 +220,7 @@ public final class AreaJob implements Stepper {
                             return Status.DONE;
                         }
                     }
-                    Status s = cold.step(slice);
-                    slice.progress(cold.chunksDone(), coldTotal + 1L);
-                    if (s == Status.COMPUTE) {
-                        innerComp = cold.computation();
-                        return Status.COMPUTE;
-                    }
-                    if (s == Status.FAILED) {
-                        failure = cold.failure();
-                        return Status.FAILED;
-                    }
-                    if (s != Status.DONE) return Status.CONTINUE;
-                    phase = 1;
-                    break;
+                    return null;
                 }
                 case 1: {
                     Network cached = sv.store.stitched(cx0, cz0, cx1, cz1);

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 (2026-12-30), Hytale 0.8.1 to 0.8.3
+
+- "Route here": right-click a marker on the map and choose it, and Hal's Mapper works out the way there on foot; `/hm route show` then marks it on your map. It's on every marker that shows an exact place, for operators.
+- `/hm route show` marks the way between its two ends as well, on short routes too, and each player's route is their own. It says so when the way is still being worked out or is in another world.
+- A showcase quest, "An Old Map", with CustomAffordances and the Quest Generator 1.1: search a bookshelf, and a folded map may start the Treasure Map.
+- A showcase quest for operators, "What's New: The Way Back": `/quest start Hledjolf:HalsMapper/whats-new-1-2`.
+- Fixed: with KnowItAll, most landmarks that aren't also Proscenium places were missing from Field Notes. One you had already seen is added the next time you see it.
+- Fixed: with KnowItAll and Proscenium, some places, such as certain treasure rooms, could be in Field Notes twice.
+- Fixed: a long mineshaft or Scarak hive could be listed as several places.
+- Fixed: a save that another program blocks for a moment is tried again instead of being lost.
+- Less work for the server while the survey runs, most of all with Proscenium and several worlds loaded.
+- Fixed: once a minute, while Hal's Mapper saved its records, a world could stand still for up to a second. It was worse the more ground had been explored.
+- A CommandDeck macro that runs `/hm` waits for its answer.
+- For mod authors: a condition, `halsmapper.routed`, true once a player has been given a way, or with `"shown": true` has had it marked on their map. `findRoute` refuses a target in another world with `badArgument`. Landmark ids have dots where they had slashes (`default.cavern.10,40,-20`).
+- Known problems: without KnowItAll, nothing on screen says when a landmark is first seen (with it, "New in your Field Notes" does). It can take a minute or two after you arrive before a place is marked.
+
 ## 1.1.1 (2026-12-17), Hytale 0.8.1 to 0.8.3
 
 - Fixed: a world could stop for good when a chunk near a player couldn't be loaded, for example when a block in it came from a mod that was since removed, and players were then dropped. Hal's Mapper no longer asks for a chunk the game has failed to load.

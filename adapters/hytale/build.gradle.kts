@@ -91,6 +91,8 @@ val checkJarContents = tasks.register("checkJarContents") {
             Regex("""Server/(Item/(Items/(HalsMapper/(HalsMapper_[A-Za-z]+.json)?)?)?)?"""),
             // Language files for the asset pack (the Treasure Hunt quest's text).
             Regex("""Server/(Languages/([A-Za-z-]+/(halsmapper\.lang)?)?)?"""),
+            // Map marker images the client draws, sent with the asset pack; ours are named HalsMapper_*.
+            Regex("""Common/(UI/(WorldMap/(MapMarkers/(HalsMapper_[A-Za-z0-9]+\.png)?)?)?)?"""),
             // The Treasure Hunt quest for QuestGenerator, and its kit for Generous Operator (V1.2 §2.8).
             Regex("""questgenerator/([a-z0-9-]+\.json)?"""),
             // QuestGenerator 1.0.1's template for the Treasure Map (QG-D102).
@@ -112,3 +114,26 @@ val checkJarContents = tasks.register("checkJarContents") {
     }
 }
 tasks.named("check") { dependsOn(checkJarContents) }
+
+// checkSectionLoads: Hytale's own section load can stop a world when the column has failed to load (CD-364), so only
+// HytaleChunks.loadSection calls it: it loads the column first. A line that calls the game on purpose (the self-test
+// showing the game's call still hangs) says "section-load-check: allowed" on the line before it.
+val checkSectionLoads = tasks.register("checkSectionLoads") {
+    group = "verification"
+    description = "Fails if anything but HytaleChunks.loadSection asks the game for a section."
+    val sources = fileTree("src") { include("**/*.java") }
+    inputs.files(sources)
+    doLast {
+        val call = ".getChunkSectionReferenceAsync("
+        val bad = sources.files.filter { it.name != "HytaleChunks.java" }.flatMap { f ->
+            val lines = f.readLines()
+            lines.withIndex().filter { (i, l) ->
+                l.contains(call) && !(i > 0 && lines[i - 1].contains("section-load-check: allowed"))
+            }.map { (i, l) -> " - ${f.relativeTo(projectDir)}:${i + 1}: ${l.trim()}" }
+        }
+        if (bad.isNotEmpty()) throw GradleException(
+            "Ask for a section only through HytaleChunks.loadSection (it loads the column first; CD-364):\n" + bad.joinToString("\n"))
+    }
+}
+tasks.named("check") { dependsOn(checkSectionLoads) }
+tasks.named("compileJava") { dependsOn(checkSectionLoads) }

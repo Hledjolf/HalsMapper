@@ -1,15 +1,15 @@
 package halsmapper.core.network;
 
 import halsmapper.core.world.Heightmap;
+import halsmapper.core.util.LongMap;
 import halsmapper.core.world.WorldView;
 
-import java.util.HashMap;
-import java.util.Map;
 
 /** Heightmaps per chunk, read once through a {@link WorldView} and kept until a change forgets them. */
 final class Grounds {
     private final WorldView view;
-    private final Map<Long, Heightmap> maps = new HashMap<>();
+    // Long keys with no boxing: ground() and top() ask for a chunk once per column looked at.
+    private final LongMap<Heightmap> maps = new LongMap<>(64);
 
     Grounds(WorldView view) {
         this.view = view;
@@ -61,8 +61,8 @@ final class Grounds {
         maxTops.remove(k);
     }
 
-    private final Map<Long, Heightmap.Builder> building = new HashMap<>();
-    private final Map<Long, Integer> maxTops = new HashMap<>();
+    private final LongMap<Heightmap.Builder> building = new LongMap<>();
+    private final LongMap<Integer> maxTops = new LongMap<>(64);
 
     /**
      * For sliced jobs: works toward holding a chunk's heightmaps, reading at most one section per call. True once

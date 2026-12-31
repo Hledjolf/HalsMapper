@@ -10,6 +10,12 @@ import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection;
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
 import com.hypixel.hytale.server.core.universe.world.worldgen.GeneratedChunk;
+import com.hypixel.hytale.builtin.worldgen.biome.Biome;
+import com.hypixel.hytale.builtin.worldgen.biome.CustomBiome;
+import com.hypixel.hytale.builtin.worldgen.cave.Cave;
+import com.hypixel.hytale.builtin.worldgen.cave.CaveType;
+import com.hypixel.hytale.builtin.worldgen.cave.element.CaveNode;
+import com.hypixel.hytale.builtin.worldgen.cave.shape.PrefabCaveNodeShape;
 import com.hypixel.hytale.builtin.worldgen.chunk.ChunkGenerator;
 import com.hypixel.hytale.builtin.worldgen.chunk.ChunkGeneratorExecution;
 import com.hypixel.hytale.builtin.worldgen.chunk.populator.CavePopulator;
@@ -46,6 +52,14 @@ public final class PlacementTrace extends ChunkGenerator {
     /** Each prefab's real buffer by name, for integrity. */
     private final Map<String, IPrefabBuffer> buffers = new ConcurrentHashMap<>();
     private final ThreadLocal<Asked> asked = new ThreadLocal<>();
+    /** The cave being populated, while the caves are (probe P18 only). */
+    private record InCave(Cave cave, String id) {}
+    private final ThreadLocal<InCave> inCave = new ThreadLocal<>();
+    /**
+     * Probe P18: what the generator said each placement belongs to, by its key ({@code cave=...;node=...;biome=...}).
+     * Null, and nothing noted, unless a probe turns it on.
+     */
+    private volatile Map<String, String> facts;
     /**
      * The world generator's own cache, so each prefab is loaded once for both (a second cache of its own doubled the
      * prefabs in memory: a 2 GB test server ran out). Ours only wraps what it hands out.
@@ -77,6 +91,11 @@ public final class PlacementTrace extends ChunkGenerator {
         return b.toString();
     }
 
+    /** Runs {@code body} with this generator bound to the thread, on the game's work pool (for probes). */
+    public <T> CompletableFuture<T> onGenerator(java.util.function.Supplier<T> body) {
+        return run(body);
+    }
+
     /** Runs {@code body} with this generator bound to the thread, on the game's work pool. */
     private <T> CompletableFuture<T> run(java.util.function.Supplier<T> body) {
         return GameWork.bound(this, body);
@@ -85,6 +104,42 @@ public final class PlacementTrace extends ChunkGenerator {
     /** Null where the world's generator isn't the older one (§2.9.11 g). */
     public static PlacementTrace of(World w) {
         return w.getChunkStore().getGenerator() instanceof ChunkGenerator g ? new PlacementTrace(g, (int) w.getWorldConfig().getSeed()) : null;
+    }
+
+    /** Probe P18: note what the generator says each placement belongs to into {@code sink} (null stops). */
+    public void noteFacts(Map<String, String> sink) {
+        facts = sink;
+    }
+
+    /** As the game's, noting which cave is being populated while facts are noted. */
+    @Override
+    public Cave getCave(CaveType type, int seed, int x, int z) {
+        Cave c = super.getCave(type, seed, x, z);
+        if (facts != null && asked.get() != null) inCave.set(c == null ? null : new InCave(c, type.getName() + "@" + x + "," + z));
+        return c;
+    }
+
+    /** {@code [cave=<type>@<x>,<z>;node=<type>|scattered;]biome=<name>[;custom]}. */
+    private String fact(int x, int y, int z) {
+        StringBuilder b = new StringBuilder();
+        InCave in = inCave.get();
+        if (in != null) {
+            b.append("cave=").append(in.id).append(";node=");
+            String node = "scattered";
+            CaveNode[] nodes = in.cave.getCaveNodes(ChunkUtil.indexChunk(x >> 5, z >> 5));
+            if (nodes != null) for (CaveNode n : nodes) {
+                if (n.getShape() instanceof PrefabCaveNodeShape s && Math.abs(Math.floor(s.getO().x()) - x) <= 1
+                    && Math.abs(Math.floor(s.getO().y()) - y) <= 1 && Math.abs(Math.floor(s.getO().z()) - z) <= 1) {
+                    node = n.getCaveNodeType().getName();
+                    break;
+                }
+            }
+            b.append(node).append(';');
+        }
+        Biome bi = getZoneBiomeResultAt(seed, x, z).getBiome();
+        b.append("biome=").append(bi == null ? "?" : bi.getName());
+        if (bi instanceof CustomBiome) b.append(";custom");
+        return b.toString();
     }
 
     public int seed() {
@@ -117,9 +172,11 @@ public final class PlacementTrace extends ChunkGenerator {
                 c.getBlockChunk().setCoordinates(ChunkUtil.indexChunk(cx, cz), cx, cz);
                 ChunkGeneratorExecution e = new ChunkGeneratorExecution(seed, this, c);
                 CavePopulator.populate(seed, e);
+                inCave.remove();
                 PrefabPopulator.populate(seed, e);
             } finally {
                 asked.remove();
+                inCave.remove();
             }
             return out;
         });
@@ -225,6 +282,8 @@ public final class PlacementTrace extends ChunkGenerator {
                 new Box(x + real.getMinX(r), y + real.getMinY(), z + real.getMinZ(r), x + real.getMaxX(r), y + real.getMaxY(), z + real.getMaxZ(r)),
                 p.fitHeightmap, p.fitHeightmap ? p.originHeight : 0, q.within.peek());
             q.found.add(me);
+            Map<String, String> f = facts;
+            if (f != null) f.putIfAbsent(me.key(), fact(x, y, z));
             q.within.push(me);
             try {
                 real.forEach(columns, blocks, entities, children, t);

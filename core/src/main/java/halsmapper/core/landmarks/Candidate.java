@@ -10,7 +10,8 @@ import halsmapper.core.geom.Pos;
  */
 public final class Candidate {
     /** Kinds, for the noun and for scoring. */
-    public static final String MOUTH = "caveMouth", CAVERN = "cavern", PREFAB = "prefab", UNIQUE = "unique", SIDECAR = "sidecar";
+    public static final String MOUTH = "caveMouth", CAVERN = "cavern", PREFAB = "prefab", UNIQUE = "unique", SIDECAR = "sidecar",
+        SET = "set";
 
     /** Stable however it was found: the same place gives the same id after a restart or a re-survey. */
     public final String id;
@@ -34,6 +35,8 @@ public final class Candidate {
     public Boolean underground;
     /** A kind that's always a level-2 landmark ({@code landmarks.json}'s {@code always}), and never holds another back. */
     public boolean always;
+    /** Proscenium's locale, when it's known from the start (a set piece another mod registered); else null. */
+    public String locale;
 
     public Candidate(String id, String kind, Pos pos, double score, int maxLevel, String noun) {
         this.id = id;

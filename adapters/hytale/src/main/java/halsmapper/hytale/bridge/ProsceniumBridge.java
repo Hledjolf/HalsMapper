@@ -58,6 +58,11 @@ public final class ProsceniumBridge {
 
         Map<String, Integer> unnamed(String world, Set<String> named);
 
+        /** Counts up each time the world's store changes; -1 when it can't say (then the counts are taken each time). */
+        default int changes(String world) {
+            return -1;
+        }
+
         List<String> worlds();
 
         /** The game's environment at the middle of its box, on the world's thread; null when that chunk isn't loaded. */
@@ -82,6 +87,8 @@ public final class ProsceniumBridge {
     /** Bare prefab to the sheet that names it (the highest priority). */
     private volatile Map<String, String> sheets = Map.of();
     private final Map<String, Map<String, Integer>> seenSent = new HashMap<>();
+    /** Per world, what the last counts were taken from: the store's changes, the sheets and the answers about interest. */
+    private final Map<String, List<Object>> seenFrom = new HashMap<>();
     /** Outermost placements no sheet names, waiting for their prefab's interest and then to be pointed at. */
     private final Map<String, ArrayDeque<Placement>> toPoint = new HashMap<>();
     /** Proscenium's answer for each prefab asked: place, landmark or none. */
@@ -137,6 +144,28 @@ public final class ProsceniumBridge {
         Asking(Group g) {
             this.g = g;
         }
+    }
+
+    // ------------------------------------------------------------------ set pieces other mods put up
+
+    /** A place another mod registered, as a landmark and a marker need it. */
+    public record SetPiece(String locale, String sheet, String name, halsmapper.core.geom.Pos anchor, halsmapper.core.geom.Pos min,
+                           halsmapper.core.geom.Pos max) {}
+
+    /** The places in a world registered from one of these sheets; null while Proscenium can't say. Any thread. */
+    public static List<SetPiece> setPieces(String world, List<String> sheets) {
+        Proscenium p = Proscenium.lookup();
+        if (p == null) return null;
+        StringBuilder q = new StringBuilder("{\"sheet\": [");
+        for (String s : sheets) q.append(q.charAt(q.length() - 1) == '[' ? "" : ", ").append('"').append(s).append('"');
+        Found<hledjolf.proscenium.api.LocaleInfo> f = p.locales(q.append("]}").toString(), null);
+        if (f == null || !f.ok()) return null;
+        List<SetPiece> out = new ArrayList<>();
+        for (hledjolf.proscenium.api.LocaleInfo l : f.places()) {
+            if (l.orphaned() || l.bounds() == null || !world.equals(l.anchor().world())) continue;
+            out.add(new SetPiece(l.id(), l.sheet(), p.name(l.id(), "title"), pos(l.anchor().at()), pos(l.bounds().min()), pos(l.bounds().max())));
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------ sheets and the game's buildings
@@ -423,15 +452,26 @@ public final class ProsceniumBridge {
     /** What no sheet names, by prefab, for Proscenium's operator window: when it changed. */
     private void reportSeen(Proscenium p) {
         for (String w : reader.worlds()) {
+            // Counting walks the world's whole store, and this runs every round in every world: count again only when
+            // the store, the sheets or what Proscenium has said about interest changed, and no answer is still due.
+            int changes = reader.changes(w);
+            List<Object> from = List.of(changes, System.identityHashCode(sheets), interest.size());
+            if (changes >= 0 && interestAsked.isEmpty() && from.equals(seenFrom.get(w))) continue;
             Map<String, Integer> counts = new TreeMap<>();
             reader.unnamed(w, sheets.keySet()).forEach((k, v) -> {
                 // With prefabInterest, only what Proscenium finds worth something counts, once it has said.
                 if (interestApi && !PLACE.equals(interest(p, k)) && !LANDMARK.equals(interest.get(k))) return;
                 counts.put("hytale:" + k, v);
             });
-            if (counts.equals(seenSent.get(w))) continue;
+            if (counts.equals(seenSent.get(w))) {
+                seenFrom.put(w, from);
+                continue;
+            }
             Answer a = p.reportSeen(OWNER, w, counts);
-            if (a == null || a.ok()) seenSent.put(w, counts);
+            if (a == null || a.ok()) {
+                seenSent.put(w, counts);
+                seenFrom.put(w, from);
+            }
         }
     }
 
@@ -571,6 +611,10 @@ public final class ProsceniumBridge {
             if (best == null || p.footprint() < best.footprint()) best = p;
         }
         return best;
+    }
+
+    private static halsmapper.core.geom.Pos pos(Pos p) {
+        return new halsmapper.core.geom.Pos(p.x(), p.y(), p.z());
     }
 
     private static Pos pos(halsmapper.core.geom.Pos p) {

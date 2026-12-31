@@ -70,6 +70,13 @@ public final class Mapper {
     public final Census census = new Census(this);
     /** {@code describeSite}'s describer, for signs of life and names (Knowledge). */
     public NetworkSiteDescriber siteDescriber;
+    /** Told when a player was given a way ({@code shown} false), or had it marked on their map ({@code shown} true). */
+    public volatile RouteNews routed = (player, world, shown) -> {};
+
+    /** See {@link #routed}. */
+    public interface RouteNews {
+        void had(String player, String world, boolean shown);
+    }
     /** Landmarks at levels 2 and 3, per world. */
     public final Landmarks landmarks = new Landmarks(this);
     /** Reading the generator's placements (V1.1 §2.9.11). */
@@ -332,6 +339,7 @@ public final class Mapper {
             players.add(new halsmapper.core.geom.Pos((int) Math.floor(t.getPosition().x), (int) Math.floor(t.getPosition().y),
                 (int) Math.floor(t.getPosition().z)));
         }
+        if (standIn(s.world) != null) players.add(standIn(s.world));
         synchronized (lock) {
             s.survey.setPlayers(players);
             // Anchors: the world's origin (spawn is near it on a default world), then every marker in this world.
@@ -445,6 +453,8 @@ public final class Mapper {
                 warn.accept(name + "'s markers.json couldn't be read (" + e.getMessage() + "); its markers are left out");
             }
         }
+        // Read now, as the world opens, not in the middle of a job.
+        landmarks.book(name);
         return s;
     }
 
@@ -453,18 +463,23 @@ public final class Mapper {
         return s == null ? null : s.chunks;
     }
 
-    /** Saves a world's changed inventory regions and drops its state (the world is closing). Under the lock. */
+    /**
+     * Saves a world's changed regions and drops its state (the world is closing). Not under the lock: it's taken to gather
+     * what to write, and let go before the encoding and the disk, so the other worlds don't wait for this one.
+     */
     public void closeWorld(String name) {
-        generator.close(name);
-        WorldState s = worlds.remove(name);
-        if (s != null) {
-            // Records waiting on a region that wasn't read yet: read it now, so they're written with it.
-            s.surveyStore.loadPendingNow();
-            FileStore.Batch b = new FileStore.Batch();
-            saveInventory(s, b);
-            saveSurvey(s, b);
-            b.writeAll(files);
+        FileStore.Batch b = new FileStore.Batch();
+        synchronized (lock) {
+            generator.close(name, b);
+            WorldState s = worlds.remove(name);
+            if (s != null) {
+                // Records waiting on a region that wasn't read yet: read it now, so they're written with it.
+                s.surveyStore.loadPendingNow();
+                saveInventory(s, b);
+                saveSurvey(s, b);
+            }
         }
+        b.writeAll(files);
     }
 
     /** Saves every world's changed regions and the marker book, at once. Under the lock (at shutdown). */
@@ -521,33 +536,79 @@ public final class Mapper {
         return runner;
     }
 
-    /** A job that holds the core's lock while it steps. */
-    public Stepper locked(Stepper s) {
-        return new Locked(s);
+    /** How long our own work holds the lock, and waits for it. */
+    public final halsmapper.hytale.work.Holds holds = new halsmapper.hytale.work.Holds();
+    /** Test runs only: a stand-in player's place in the default world, for the survey, the reader and landmarks; else null. */
+    volatile halsmapper.core.geom.Pos standIn;
+
+    /** The stand-in's place, when there is one and this is its world. */
+    halsmapper.core.geom.Pos standIn(World w) {
+        halsmapper.core.geom.Pos p = standIn;
+        return p != null && w == Universe.get().getDefaultWorld() ? p : null;
     }
 
-    /** A job stepped under the lock; it keeps the last step's wait for the lock, for slow-step reports. */
+    /** A job stepped under the lock (one that takes it in parts, under those parts); it keeps the last step's wait for the lock, for slow-step reports. */
     public final class Locked implements Stepper {
         public final Stepper inner;
         /** How long the last step waited for the lock, in nanoseconds. */
         public volatile long lastWaitNanos;
+        private final String name;
 
-        Locked(Stepper inner) {
+        /** For a job that takes the lock itself, part by part. */
+        private final halsmapper.core.work.LockedInParts.Guard guard = new halsmapper.core.work.LockedInParts.Guard() {
+            @Override
+            public <T> T under(java.util.function.Supplier<T> part) {
+                long mark = holds.mark(), t0 = System.nanoTime();
+                synchronized (lock) {
+                    long t1 = System.nanoTime();
+                    lastWaitNanos += t1 - t0;
+                    try {
+                        return part.get();
+                    } finally {
+                        holds.held(name, t1 - t0, System.nanoTime() - t1, mark, Locked.this::parts);
+                    }
+                }
+            }
+        };
+
+        /** The inner job's longest parts so far, for reports; empty when it doesn't keep them. */
+        public String parts() {
+            if (inner instanceof halsmapper.core.survey.SurveyJob) {
+                halsmapper.core.survey.SurveyJob j = (halsmapper.core.survey.SurveyJob) inner;
+                return j.timings() + "; " + j.state();
+            }
+            return inner instanceof halsmapper.core.landmarks.LandmarkJob ? ((halsmapper.core.landmarks.LandmarkJob) inner).timings() : "";
+        }
+
+        Locked(String name, Stepper inner) {
+            this.name = name;
             this.inner = inner;
         }
 
             @Override
             public Status step(Slice slice) {
                 Stepper s = inner;
-                long t0 = System.nanoTime();
+                lastWaitNanos = 0;
+                if (s instanceof halsmapper.core.work.LockedInParts) {
+                    try {
+                        return ((halsmapper.core.work.LockedInParts) s).step(slice, guard);
+                    } catch (RuntimeException | Error e) {
+                        warn.accept("a job failed: " + e + " at " + where(e));
+                        throw e;
+                    }
+                }
+                long mark = holds.mark(), t0 = System.nanoTime();
                 synchronized (lock) {
-                    lastWaitNanos = System.nanoTime() - t0;
+                    long t1 = System.nanoTime();
+                    lastWaitNanos = t1 - t0;
                     try {
                         return s.step(slice);
                     } catch (RuntimeException | Error e) {
                         // Runners treat a throw as FAILED; say why, so a bug doesn't vanish.
                         warn.accept("a job failed: " + e + " at " + where(e));
                         throw e;
+                    } finally {
+                        holds.held(name, lastWaitNanos, System.nanoTime() - t1, mark, this::parts);
                     }
                 }
             }
@@ -587,7 +648,7 @@ public final class Mapper {
     public String submit(String name, WorkRunner.Priority p, String world, String player, Stepper job, Consumer<Stepper.Status> done) {
         WorkRunner r = runner;
         if (r == null) return "Hal's Mapper isn't ready yet.";
-        return r.submit(name, p, world, player, locked(job), done == null ? st -> {} : done);
+        return r.submit(name, p, world, player, new Locked(name, job), done == null ? st -> {} : done);
     }
 
     /** Submits the places core's new jobs to the named world (the API call's world). Under the lock. */

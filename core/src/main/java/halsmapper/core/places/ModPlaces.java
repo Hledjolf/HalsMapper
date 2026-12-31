@@ -235,6 +235,8 @@ public final class ModPlaces {
             b = WorldPos.fromJson(m.get("pos"));
         }
         if (b == null) return answered(Answer.failed("badArgument", "to"));
+        // A route stays in one world: there's no way between worlds to walk, so a target in another is refused.
+        if (!a.world.equals(b.world)) return answered(Answer.failed("badArgument", "to"));
         RouteQuery q = RouteQuery.parse(query);
         if (!q.ok()) return answered(Answer.failed(q.reason, q.field));
         if (core.routeSearch == null) return answered(Answer.notAvailable());

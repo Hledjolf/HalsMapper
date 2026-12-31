@@ -4,9 +4,9 @@ import halsmapper.core.dnc.BaselineColumn;
 import halsmapper.core.network.ChunkSurvey;
 import halsmapper.core.network.SurveyRecord;
 import halsmapper.core.work.Cost;
+import halsmapper.core.work.LockedInParts;
 import halsmapper.core.work.Pace;
 import halsmapper.core.work.Slice;
-import halsmapper.core.work.Stepper;
 import halsmapper.core.world.SectionData;
 
 import java.util.ArrayList;
@@ -32,7 +32,7 @@ import java.util.function.Supplier;
  * A chunk whose record came from the generator and that has since loaded is <b>verified</b> instead: its live
  * sections' key hashes against the record's. Equal: the record becomes {@code generated}; else it's surveyed.
  */
-public final class SurveyJob implements Stepper {
+public final class SurveyJob implements LockedInParts {
     /** Told once when the runner has no worker threads, so the operator can be told (V1.1 §2.9.3). */
     public interface NoWorkers {
         void noWorkers();
@@ -236,9 +236,41 @@ public final class SurveyJob implements Stepper {
         return Status.COMPUTE;
     }
 
+    /** The section to read next, outside the lock, as {cx, sy, cz}; null when there's none. */
+    private int[] toRead;
+
     @Override
     public Status step(Slice slice) {
+        return step(slice, HELD);
+    }
+
+    /**
+     * Under the lock but for reading the world: a section read is the job's longest grain, it touches only the job's own
+     * copy, and now and then the game keeps it waiting (2.4 s on Hal's Test Server, 2026-12-29).
+     */
+    @Override
+    public Status step(Slice slice, Guard lock) {
         pace.begin();
+        while (true) {
+            Status s = lock.under(() -> guarded(slice));
+            if (s != null) return s;
+            int[] at = toRead;
+            long t = Cost.mark(slice);
+            Snapshot.Compact c = sv.live.read(at[0], at[1], at[2], scratch) ? Snapshot.Compact.of(scratch) : null;
+            parts.note(1, t, slice);
+            grainCost.measure(t, slice);
+            lock.under(() -> {
+                snap.putCompact(at[0], at[1], at[2], c);
+                sv.cache(at[0], at[1], at[2], c);
+                return null;
+            });
+            toRead = null;
+            sy++;
+        }
+    }
+
+    /** A step's work under the lock: its status, or null when {@link #toRead} is to be read first. */
+    private Status guarded(Slice slice) {
         while (true) {
             if (target == null && explicit == null) {
                 long t = slice.microsLeft();
@@ -263,6 +295,7 @@ public final class SurveyJob implements Stepper {
                     Status s = copy(slice);
                     parts.note(1, t, slice);
                     if (s != null) return s;
+                    if (toRead != null) return null;
                     mode = need == Survey.Need.VERIFY ? VERIFY : ANALYSE;
                     break;
                 }
@@ -383,7 +416,7 @@ public final class SurveyJob implements Stepper {
     }
 
     /**
-     * Copies the columns until all are had (returns null) or the slice runs out / generator copies are pending
+     * Copies the columns until all are had (returns null; also null when {@link #toRead} says a section is to be read) or the slice runs out / generator copies are pending
      * (CONTINUE). Generator requests for every column that needs one go out first (up to the in-flight limit),
      * live columns are copied while they're generated, and generated columns are kept for the neighbours' halos.
      */
@@ -423,12 +456,8 @@ public final class SurveyJob implements Stepper {
                     continue;
                 }
                 if (!fits(slice)) return progress(slice);
-                long t = Cost.mark(slice);
-                Snapshot.Compact c = sv.live.read(col[0], sy, col[1], scratch) ? Snapshot.Compact.of(scratch) : null;
-                snap.putCompact(col[0], sy, col[1], c);
-                sv.cache(col[0], sy, col[1], c);
-                sy++;
-                grainCost.measure(t, slice);
+                toRead = new int[] {col[0], sy, col[1]};
+                return null;
             }
             snap.markColumn(col[0], col[1]);
             colIdx++;

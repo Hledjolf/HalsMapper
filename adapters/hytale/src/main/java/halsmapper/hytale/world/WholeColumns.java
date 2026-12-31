@@ -82,12 +82,9 @@ public final class WholeColumns {
     }
 
     /**
-     * Asks only for sections of a column that is loaded now, and never for one whose section load failed in the last
-     * {@link #FAILED_BACKOFF_MS}. The game's {@code getChunkSectionReferenceAsync} holds the section's write lock while it
-     * hangs a failure handler on the column's load; if that load has already failed (a chunk that can't be read, such
-     * as one naming a block or asset a removed mod gave), the handler runs at once, on this thread, and waits for the
-     * same lock for ever, and the world stops. A loaded column answers at once with its reference, so the handler
-     * never runs. Seen on Hytale 0.8.3 (CD-364, WJB-013).
+     * Fills in a column the player's view reaches, only when the column is loaded now, and never one whose section load
+     * failed in the last {@link #FAILED_BACKOFF_MS}: a column the game can't read isn't asked about again every second.
+     * Sections are asked for through {@link HytaleChunks#loadSection}, which never meets the game's lock (CD-364).
      */
     private void keep(ChunkStore cs, int cx, int cz) {
         long col = ChunkUtil.indexChunk(cx, cz);
@@ -109,7 +106,7 @@ public final class WholeColumns {
             if (!pending.add(k)) continue;
             asked++;
             // No flags: POLL_STILL_NEEDED (16) would drop it, since no player's tracker needs it (CommandDeck's recipe §4).
-            cs.getChunkSectionReferenceAsync(cx, sy, cz, 0).whenComplete((got, err) -> world.execute(() -> {
+            HytaleChunks.loadSection(world, cx, sy, cz, 0).whenComplete((got, err) -> world.execute(() -> {
                 pending.remove(k);
                 if (err == null && got != null) loadedByUs++;
                 else if (err != null && failed.put(col, System.currentTimeMillis()) == null) failures++;

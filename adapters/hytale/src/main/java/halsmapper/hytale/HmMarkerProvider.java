@@ -3,6 +3,7 @@ package halsmapper.hytale;
 import com.hypixel.hytale.component.Ref;
 import com.hypixel.hytale.component.Store;
 import com.hypixel.hytale.math.vector.Transform;
+import com.hypixel.hytale.protocol.packets.worldmap.ContextMenuItem;
 import com.hypixel.hytale.server.core.entity.entities.Player;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.World;
@@ -10,6 +11,7 @@ import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.core.universe.world.worldmap.WorldMapManager;
 import com.hypixel.hytale.server.core.universe.world.worldmap.markers.MapMarkerBuilder;
 import com.hypixel.hytale.server.core.universe.world.worldmap.markers.MarkersCollector;
+import halsmapper.core.geom.Pos;
 import halsmapper.core.markers.Marker;
 
 import java.util.ArrayList;
@@ -34,8 +36,31 @@ import java.util.function.Consumer;
 final class HmMarkerProvider implements WorldMapManager.MarkerProvider {
     static final String KEY = "halsmapper";
 
-    /** One marker as drawn, built on the world thread. */
-    record Drawn(String id, String image, double x, double y, double z, String label) {}
+    /** One marker as drawn, built on the world thread, with the items it adds to the map's right-click menu. */
+    record Drawn(String id, String image, double x, double y, double z, String label, List<Item> menu) {
+        Drawn(String id, String image, double x, double y, double z, String label) {
+            this(id, image, x, y, z, label, List.of());
+        }
+    }
+
+    /** A right-click menu item: its text, and the command the client runs for the player. */
+    record Item(String name, String command) {}
+
+    /**
+     * "Route here" on a marker's menu. The client sends the command as it stands, so it has no leading slash: with one,
+     * the server answers that there's no such command.
+     */
+    static Item routeHere(Pos to, String words) {
+        return new Item(words, "hm route to " + to.x + " " + to.y + " " + to.z);
+    }
+
+    /**
+     * The menu for one marker. Only operators may use {@code /hm route}, a vague marker's true spot stays unsaid, and a
+     * route's own marks lead nowhere new.
+     */
+    static List<Item> menu(Marker m, boolean op, String words) {
+        return op && !m.vague && !"route".equals(m.icon) ? List.of(routeHere(m.pos.pos(), words)) : List.of();
+    }
 
     private final Mapper mapper;
     private final Consumer<String> warn;
@@ -51,6 +76,7 @@ final class HmMarkerProvider implements WorldMapManager.MarkerProvider {
     void refresh(World world) {
         Map<Player, List<Drawn>> next = new IdentityHashMap<>();
         Store<EntityStore> store = world.getEntityStore().getStore();
+        String here = mapper.lang.get("map.routeHere");
         for (PlayerRef p : world.getPlayerRefs()) {
             UUID id = p.getUuid();
             Ref<EntityStore> r = p.getReference();
@@ -65,7 +91,7 @@ final class HmMarkerProvider implements WorldMapManager.MarkerProvider {
             List<Drawn> drawn = new ArrayList<>(markers.size());
             for (Marker m : markers) {
                 String image = mapper.icons.getOrDefault(m.icon, mapper.icons.getOrDefault("poi", "Coordinate.png"));
-                drawn.add(new Drawn(m.id, image, m.drawX + 0.5, m.pos.y, m.drawZ + 0.5, m.label));
+                drawn.add(new Drawn(m.id, image, m.drawX + 0.5, m.pos.y, m.drawZ + 0.5, m.label, menu(m, op, here)));
             }
             next.put(player, List.copyOf(drawn));
         }
@@ -80,8 +106,10 @@ final class HmMarkerProvider implements WorldMapManager.MarkerProvider {
             List<Drawn> list = snapshot.get(player);
             if (list == null) return;
             for (Drawn d : list) {
-                out.add(new MapMarkerBuilder(d.id(), d.image(), new Transform(d.x(), d.y(), d.z()))
-                        .withCustomName(d.label()).build());
+                MapMarkerBuilder b = new MapMarkerBuilder(d.id(), d.image(), new Transform(d.x(), d.y(), d.z()))
+                        .withCustomName(d.label());
+                for (Item i : d.menu()) b.withContextMenuItem(new ContextMenuItem(i.name(), i.command()));
+                out.add(b.build());
             }
         } catch (Throwable e) {
             if (!warned) {

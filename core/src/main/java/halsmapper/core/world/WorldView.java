@@ -2,12 +2,11 @@ package halsmapper.core.world;
 
 import halsmapper.core.blocks.BlockInfo;
 import halsmapper.core.blocks.BlockTable;
+import halsmapper.core.util.LongMap;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -21,7 +20,11 @@ public final class WorldView {
 
     private final ChunkSource source;
     private final int size;
-    private final Map<Long, SectionData> cache = new HashMap<>();
+    // Keyed by packed coordinates with no boxing: the survey touches sections millions of times a minute.
+    private final LongMap<SectionData> cache = new LongMap<>(256);
+    // The last section answered, since a fill or a scan touches the same one many times running.
+    private long lastKey;
+    private SectionData last;
     private final SectionData missing;
     private int sectionsRead;
     /** When on, a section not in the cache isn't read: it's recorded in {@link #misses} and answered as unknown. */
@@ -90,6 +93,7 @@ public final class WorldView {
     /** The section at section coordinates, or null when unknown. */
     public SectionData section(int cx, int sy, int cz) {
         long k = key(cx, sy, cz);
+        if (last != null && k == lastKey) return last == missing ? null : last;
         SectionData s = cache.get(k);
         if (s == null) {
             if (cachedOnly) {
@@ -107,6 +111,8 @@ public final class WorldView {
             }
             cache.put(k, s);
         }
+        lastKey = k;
+        last = s;
         return s == missing ? null : s;
     }
 
@@ -183,6 +189,7 @@ public final class WorldView {
             for (SectionData s : cache.values()) release(s);
         }
         cache.clear();
+        last = null;
     }
 
     /** With reuse on, dropped sections' buffers are kept for the next reads (up to {@link #MAX_SPARE}). */
@@ -222,11 +229,13 @@ public final class WorldView {
             }
         }
         cache.clear();
+        last = null;
     }
 
     /** Drops one cached section so the next touch re-reads it (after a change). */
     public void forget(int cx, int sy, int cz) {
         SectionData s = cache.remove(key(cx, sy, cz));
+        last = null;
         if (reuse && s != null) release(s);
     }
 }

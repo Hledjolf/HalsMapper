@@ -57,6 +57,10 @@ final class Camps {
                     return g.unnamed(world, named);
                 }
 
+                public int changes(String world) {
+                    return g.storeChanges(world);
+                }
+
                 public List<String> worlds() {
                     return g.worlds();
                 }

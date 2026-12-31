@@ -12,14 +12,15 @@ import hledjolf.events.api.Events;
 import java.util.function.Consumer;
 
 /**
- * Hal's Mapper's two events on CommandDeck's bus, and the two conditions in its library (V1.2 §2.10.1; QG-D133: quests on
- * QuestGenerator 1.0.1 complete on conditions, so each event has a condition that's true once a player has had it).
+ * Hal's Mapper's two events on CommandDeck's bus, and its three conditions in its library (V1.2 §2.10.1; QG-D133: quests on
+ * QuestGenerator 1.0.1 complete on conditions, so each event has a condition that's true once a player has had it; a route found or marked has a condition alone).
  * Touched only through {@link #install}, which says false when CommandDeck is too old to have them.
  */
 public final class EventsBridge {
     public static final String OWNER = "Hledjolf:HalsMapper";
     public static final String DESCRIBED = "halsmapper.described", SEEN = "halsmapper.landmark_seen";
-    public static final String DESCRIBED_CONDITION = "halsmapper.described", SEEN_CONDITION = "halsmapper.landmark_seen";
+    public static final String DESCRIBED_CONDITION = "halsmapper.described", SEEN_CONDITION = "halsmapper.landmark_seen",
+        ROUTED_CONDITION = "halsmapper.routed";
 
     private static final String WITHIN = "\"within\": {\"type\": \"integer\", \"minimum\": 1, \"description\": \"only if it happened within this many seconds; ever by default\"}";
     private static final String DESCRIBED_SCHEMA = "{\"type\": \"object\", \"required\": [\"player\", \"world\", \"pos\"], \"properties\": {"
@@ -38,10 +39,13 @@ public final class EventsBridge {
         + "\"type\": {\"const\": \"halsmapper.landmark_seen\"},"
         + "\"landmark\": {\"type\": \"string\", \"description\": \"a landmark id; any by default\"},"
         + "\"level\": {\"type\": \"integer\", \"minimum\": 2, \"maximum\": 3}, " + WITHIN + "}}";
+    private static final String ROUTED_CONDITION_SCHEMA = "{\"type\": \"object\", \"required\": [\"type\"], \"properties\": {"
+        + "\"type\": {\"const\": \"halsmapper.routed\"},"
+        + "\"shown\": {\"type\": \"boolean\", \"description\": \"true: the way was marked on their map; false, the default: a way was found\"}, " + WITHIN + "}}";
 
     private EventsBridge() {}
 
-    /** How many of the two conditions CommandDeck refused at install: the self-test's. */
+    /** How many of the three conditions CommandDeck refused at install: the self-test's. */
     public static volatile int refusals;
 
     /** Whether a player has had a thing: ever ({@code withinSeconds} 0), or within that many seconds. */
@@ -52,7 +56,7 @@ public final class EventsBridge {
 
     /**
      * {@code had}: whether a player has had a thing ({@code described}, {@code described:landmark:<id>},
-     * {@code described:signs:<role>}, {@code seen}, {@code seen:<id>}, {@code seen:level:<n>}). Problems go to {@code warn}.
+     * {@code described:signs:<role>}, {@code seen}, {@code seen:<id>}, {@code seen:level:<n>}, {@code routed}, {@code routed:shown}). Problems go to {@code warn}.
      */
     public static boolean install(Had had, Consumer<String> warn) {
         Events bus;
@@ -85,7 +89,12 @@ public final class EventsBridge {
                 String key = lm != null && !lm.equals("any") ? "seen:" + lm : level != null ? "seen:level:" + level.intValue() : "seen";
                 return Evaluation.of(Answer.of(had.test(ctx.actor(), key, within(c))));
             }, "True once the player has seen a landmark of level 2 or 3: any, a given one, or one of a level."));
-            refusals = (a.ok() ? 0 : 1) + (b.ok() ? 0 : 1);
+            Registered r = lib.registerType(new TypeRegistration(ROUTED_CONDITION, OWNER, ROUTED_CONDITION_SCHEMA, (c, ctx) -> {
+                if (ctx.actor() == null) return Evaluation.unknown("no player");
+                return Evaluation.of(Answer.of(had.test(ctx.actor(), Boolean.TRUE.equals(c.bool("shown")) ? "routed:shown" : "routed", within(c))));
+            }, "True once the player has been given a way on foot to a place, or has had it marked on their map."));
+            refusals = (a.ok() ? 0 : 1) + (b.ok() ? 0 : 1) + (r.ok() ? 0 : 1);
+            note(r.ok(), ROUTED_CONDITION + " (condition): " + r.reason(), warn);
             note(a.ok(), DESCRIBED_CONDITION + " (condition): " + a.reason(), warn);
             note(b.ok(), SEEN_CONDITION + " (condition): " + b.reason(), warn);
         }

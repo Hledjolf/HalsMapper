@@ -106,6 +106,23 @@ public final class HmCommand extends AbstractAsyncCommand {
         Lang lang;
         /** Who typed it, for running another command as them (the Treasure Hunt quest's start). */
         com.hypixel.hytale.server.core.command.system.CommandSender sender;
+        /**
+         * Completes once everything the command answers has been told, so a caller that records what a player is told
+         * until the command's future completes (CommandDeck's plan Runs) gets the late answers too (CD-358).
+         */
+        final CompletableFuture<Void> answered = new CompletableFuture<>();
+        /** Answers still to come: the handler itself, and each job or delayed task it started. */
+        private final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger(1);
+
+        /** Something will answer later; pair each call with one {@link #answeredOne()}. */
+        void later() {
+            waiting.incrementAndGet();
+        }
+
+        /** One of the answers has been told (or given up on). */
+        void answeredOne() {
+            if (waiting.decrementAndGet() <= 0) answered.complete(null);
+        }
 
         void say(String line) {
             if (ref != null) ref.sendMessage(Message.raw(line));
@@ -137,8 +154,11 @@ public final class HmCommand extends AbstractAsyncCommand {
             context.sendMessage(Message.raw(m.lang.get("cmd.noWorld")));
             return CompletableFuture.completedFuture(null);
         }
+        Caller c = new Caller();
+        // A command's future shouldn't outlive CommandDeck's 10 s wait: past it, the command counts as answered.
+        halsmapper.hytale.world.GameWork.scheduler().schedule(() -> c.answered.complete(null), ANSWER_WITHIN_MS,
+            java.util.concurrent.TimeUnit.MILLISECONDS);
         world.execute(() -> {
-            Caller c = new Caller();
             c.ref = ref;
             c.id = id;
             c.world = world;
@@ -153,10 +173,15 @@ public final class HmCommand extends AbstractAsyncCommand {
                 handle(m, c, words);
             } catch (RuntimeException e) {
                 c.tell("cmd.failed", "why", e.getMessage());
+            } finally {
+                c.answeredOne();
             }
         });
-        return CompletableFuture.completedFuture(null);
+        return c.answered;
     }
+
+    /** How long a command's future waits for its late answers at most (CommandDeck waits 10 s by default). */
+    static final long ANSWER_WITHIN_MS = 9_500;
 
     private boolean allowed(Mapper m, Caller c, String sub) {
         if (c.op) return true;
@@ -437,14 +462,27 @@ public final class HmCommand extends AbstractAsyncCommand {
     }
 
     private String submit(Mapper m, Caller c, String name, WorkRunner.Priority p, Stepper job, Runnable whenDone) {
+        return submit(m, c, name, p, job, whenDone, () -> {});
+    }
+
+    private String submit(Mapper m, Caller c, String name, WorkRunner.Priority p, Stepper job, Runnable whenDone, Runnable whenFailed) {
+        c.later();
         String refused = m.submit(name, p, c.world.getName(), c.id.toString(), job, st -> {
-            if (st == Stepper.Status.FAILED) {
-                c.tell("cmd.jobFailed", "name", name);
-            } else if (st == Stepper.Status.DONE) {
-                whenDone.run();
+            try {
+                if (st == Stepper.Status.FAILED) {
+                    c.tell("cmd.jobFailed", "name", name);
+                } else if (st == Stepper.Status.DONE) {
+                    whenDone.run();
+                }
+                if (st != Stepper.Status.DONE) whenFailed.run();
+            } finally {
+                c.answeredOne();
             }
         });
-        if (refused != null) c.say(refused);
+        if (refused != null) {
+            c.say(refused);
+            c.answeredOne();
+        }
         return refused;
     }
 
@@ -869,9 +907,11 @@ public final class HmCommand extends AbstractAsyncCommand {
     // route, network, scan (operators)
     // ---------------------------------------------------------------------------------------------------
 
-    /** The last {@code /hm route to}'s stretches, in walking order. */
-    List<WalkRoute.Leg> lastRoute;
-    String lastRouteWorld;
+    /** What a player's last {@code /hm route to} came to. {@code legs}: null while it's worked out, empty when there's no way. */
+    record LastRoute(String world, List<WalkRoute.Leg> legs) {}
+
+    /** Each player's own last route: one player's never answers another's {@code /hm route show}. */
+    final Map<UUID, LastRoute> routes = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Analyzes the chunks covering two points (plus a margin) and returns the network job and its analysis. */
     private VoidAnalysis analysis(Mapper m, WorldState ws, Pos a, Pos b, int marginChunks) {
@@ -916,17 +956,22 @@ public final class HmCommand extends AbstractAsyncCommand {
             job = new WalkRoute(ws.chunks, ws.name, ws.surface(), m.surveys, NetworkParams.parse(Resources.text("halsmapper/network.json")), from, to);
         }
         c.tell("cmd.route.working");
-        submit(m, c, "route", WorkRunner.Priority.INTERACTIVE, job, () -> {
-            if (job.legs().isEmpty()) {
-                c.tell("cmd.route.none");
-                return;
+        LastRoute working = new LastRoute(c.world.getName(), null);
+        routes.put(c.id, working);
+        long began = System.currentTimeMillis();
+        String refused = submit(m, c, "route", WorkRunner.Priority.INTERACTIVE, job, () -> {
+            // A newer request of theirs keeps its place.
+            routes.replace(c.id, working, new LastRoute(working.world(), List.copyOf(job.legs())));
+            m.places.log.accept("route in " + working.world() + " from " + from + " to " + to + ": "
+                + (job.legs().isEmpty() ? "no way" : job.legs().size() + " stretches, " + job.length() + " blocks") + ", after "
+                + (System.currentTimeMillis() - began) + " ms");
+            if (job.legs().isEmpty()) c.tell("cmd.route.none");
+            else {
+                c.say(routeWords(c.lang, job));
+                m.routed.had(c.id.toString(), working.world(), false);
             }
-            synchronized (m.lock) {
-                lastRoute = job.legs();
-                lastRouteWorld = c.world.getName();
-            }
-            c.say(routeWords(c.lang, job));
-        });
+        }, () -> routes.remove(c.id, working));
+        if (refused != null) routes.remove(c.id, working);
     }
 
     /** What {@code /hm route to} answers: how far, and which parts are through caves and over the ground. */
@@ -951,30 +996,42 @@ public final class HmCommand extends AbstractAsyncCommand {
 
     private void showRoute(Mapper m, Caller c) {
         synchronized (m.lock) {
-            if (lastRoute == null || !c.world.getName().equals(lastRouteWorld)) {
+            LastRoute r = routes.get(c.id);
+            if (r == null) {
                 c.tell("cmd.route.noRoute");
                 return;
             }
+            if (r.legs() == null || r.legs().isEmpty()) {
+                c.tell(r.legs() == null ? "cmd.route.stillWorking" : "cmd.route.none");
+                return;
+            }
+            if (!c.world.getName().equals(r.world())) {
+                c.tell("cmd.route.otherWorld", "world", r.world());
+                return;
+            }
+            // The marks of a route shown before make way for this one's.
+            m.book.removeByOwner(owner(c) + ":route");
+            List<Pos> marks = halsmapper.core.places.RouteMarks.along(r.legs());
             int n = 0;
             long expires = System.currentTimeMillis() + 10 * 60 * 1000L;
-            for (WalkRoute.Leg leg : lastRoute) {
-                // A cave's polyline has a point every 4 blocks; the overland planner's cells are 8 blocks.
-                int every = leg.overland() ? 4 : 2, size = leg.route.polyline.size();
-                for (int i = 0; i < size; i++) {
-                    // Every so often, and where the stretch ends (a cave mouth, or the target).
-                    if (i % every != 0 && i != size - 1) continue;
-                    MarkerBook.Spec s = new MarkerBook.Spec();
-                    s.owner = owner(c) + ":route";
-                    s.pos = WorldPos.of(c.world.getName(), leg.route.polyline.get(i));
-                    s.label = c.lang.get("cmd.route.marker", "n", ++n);
-                    s.icon = "route";
-                    s.players.add(c.id.toString());
-                    s.expires = expires;
-                    s.source = "route";
-                    m.book.add(s);
+            for (Pos at : marks) {
+                MarkerBook.Spec s = new MarkerBook.Spec();
+                s.owner = owner(c) + ":route";
+                s.pos = WorldPos.of(c.world.getName(), at);
+                s.label = c.lang.get("cmd.route.marker", "n", n + 1);
+                s.icon = "route";
+                s.players.add(c.id.toString());
+                s.expires = expires;
+                s.source = "route";
+                MarkerBook.Outcome o = m.book.add(s);
+                if (!o.ok) {
+                    c.tell("cmd.route.markedSome", "n", n, "all", marks.size(), "reason", o.reason);
+                    return;
                 }
+                n++;
             }
             c.tell("cmd.route.marked", "n", n);
+            m.routed.had(c.id.toString(), r.world(), true);
         }
     }
 
@@ -1057,7 +1114,9 @@ public final class HmCommand extends AbstractAsyncCommand {
             return;
         }
         c.tell("cmd.generator.asking", "radius", radius);
-        m.generator.near(world, c.pos, radius).thenAccept(found -> c.world.execute(() -> {
+        c.later();
+        m.generator.near(world, c.pos, radius).whenComplete((found, err) -> c.world.execute(() -> {
+          try {
             if (found == null) {
                 c.tell("cmd.generator.cannot", "why", m.generator.cannot(world) == null ? "the generator failed" : m.generator.cannot(world));
                 return;
@@ -1077,6 +1136,9 @@ public final class HmCommand extends AbstractAsyncCommand {
                     "underground", Boolean.TRUE.equals(p.underground) ? c.lang.get("cmd.generator.underground") : "",
                     "integrity", integrity == null ? "" : c.lang.get("cmd.generator.integrity", "percent", Math.round(integrity * 100)));
             }
+          } finally {
+            c.answeredOne();
+          }
         }));
     }
 

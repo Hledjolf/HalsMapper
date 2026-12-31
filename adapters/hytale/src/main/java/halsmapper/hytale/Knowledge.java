@@ -47,6 +47,11 @@ final class Knowledge {
         describer.life = life;
         describer.places = this::landmarkAt;
         describer.described = this::described;
+        m.routed = (player, world, shown) -> {
+            synchronized (m.lock) {
+                note(m.landmarks.book(world), player, shown ? "routed:shown" : "routed");
+            }
+        };
         boolean events = EventsBridge.install(this::had, m::warn);
         m.landmarks.listeners.add(new Landmarks.Listener() {
             @Override
@@ -63,6 +68,7 @@ final class Knowledge {
             @Override
             public void round(String world) {
                 link(world);
+                setPieces(world);
             }
 
             @Override
@@ -179,6 +185,66 @@ final class Knowledge {
             Map<String, Object> f = new LinkedHashMap<>();
             f.put("Hledjolf:HalsMapper/level", (long) l.level);
             if (KnowItAllBridge.annotate(KnowItAllBridge.placeSubject(l.locale), f)) levelSaid.put(l.id, l.level);
+        }
+    }
+
+    /** Sheets whose places are landmarks with a marker for everyone: set pieces other mods put up and take down. */
+    static final List<String> SET_PIECES = List.of("Hledjolf:CalendarSeasons/nativity");
+    static final String SET_OWNER = "place:" + KnowItAllBridge.OWNER;
+    private static final long SET_EVERY_MS = 5_000;
+    private final Map<String, Long> setAsked = new java.util.HashMap<>();
+    private Boolean proscenium;
+
+    /**
+     * The set pieces Proscenium has registered in this world, as landmarks and markers: added once one is registered, gone
+     * once it's unregistered. Asked for, not heard from its events, so a restart or a missed event leaves nothing behind.
+     * On the world's thread.
+     */
+    private void setPieces(String world) {
+        long now = System.currentTimeMillis();
+        List<halsmapper.core.landmarks.Candidate> there = new ArrayList<>();
+        Map<String, halsmapper.core.markers.MarkerBook.Spec> marks = new LinkedHashMap<>();
+        synchronized (setAsked) {
+            Long last = setAsked.get(world);
+            if (last != null && now - last < SET_EVERY_MS) return;
+            setAsked.put(world, now);
+            if (proscenium == null) proscenium = loaded("Hledjolf:Proscenium");
+        }
+        if (proscenium) {
+            List<halsmapper.hytale.bridge.ProsceniumBridge.SetPiece> found;
+            try {
+                found = halsmapper.hytale.bridge.ProsceniumBridge.setPieces(world, SET_PIECES);
+            } catch (LinkageError e) {
+                m.warn("Proscenium is installed but its api doesn't match (" + e + "): no markers for the set pieces it registers");
+                proscenium = false;
+                return;
+            }
+            if (found == null) return;
+            for (halsmapper.hytale.bridge.ProsceniumBridge.SetPiece p : found) {
+                there.add(halsmapper.core.landmarks.Candidates.setPiece(world, p.sheet(), p.locale(), p.anchor(), p.min(), p.max()));
+                halsmapper.core.markers.MarkerBook.Spec s = new halsmapper.core.markers.MarkerBook.Spec();
+                s.owner = SET_OWNER + ":" + p.locale();
+                s.pos = halsmapper.core.markers.WorldPos.of(world, p.anchor());
+                String name = p.name() == null || p.name().isBlank() ? p.locale() : p.name();
+                s.label = name.length() > halsmapper.core.markers.MarkerBook.MAX_LABEL ? name.substring(0, halsmapper.core.markers.MarkerBook.MAX_LABEL) : name;
+                s.icon = "poi";
+                s.all = true;
+                s.source = "place";
+                marks.put(s.owner, s);
+            }
+        }
+        m.landmarks.standing(world, there, now);
+        synchronized (m.lock) {
+            for (halsmapper.core.markers.Marker k : m.book.listByOwner(SET_OWNER)) {
+                if (!k.pos.world.equals(world)) continue;
+                halsmapper.core.markers.MarkerBook.Spec s = marks.get(k.owner);
+                if (s != null && s.pos.equals(k.pos) && s.label.equals(k.label)) marks.remove(k.owner);
+                else m.book.remove(k.id);
+            }
+            for (halsmapper.core.markers.MarkerBook.Spec s : marks.values()) {
+                halsmapper.core.markers.MarkerBook.Outcome o = m.book.add(s);
+                if (!o.ok) m.warn("no marker for " + s.owner + ": " + o.reason);
+            }
         }
     }
 

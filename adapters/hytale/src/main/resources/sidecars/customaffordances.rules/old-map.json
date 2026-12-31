@@ -1,0 +1,13 @@
+{ "format": "customaffordances.rules", "format_version": "1.0",
+  "rules": [
+    { "id": "old_map_search",
+      "action": "use",
+      "effect": "offer",
+      "match": { "target": "bound" },
+      "verb": { "id": "search", "hold_seconds": 2 },
+      "outcomes": [
+        { "weight": 1, "outcome": "Hledjolf:HalsMapper/treasure_map" },
+        { "weight": 2, "outcome": "none", "when": [ { "type": "customaffordances.tries", "max": 0 } ],
+          "args": { "text": "halsmapper.affordance.old_map.nothing" } },
+        { "weight": 1, "outcome": "none", "when": [ { "type": "customaffordances.tries", "min": 1, "max": 1 } ],
+          "args": { "text": "halsmapper.affordance.old_map.nothing" } } ] } ] }
